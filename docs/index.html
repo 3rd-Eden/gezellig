@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Gezellig connects your editor to a local AI gateway. Explore how a subscription cap changes the account handling the same request.">
+  <meta property="og:title" content="Gezellig — one local gateway for your AI subscriptions">
+  <meta property="og:description" content="Keep your editor connected while Gezellig selects an eligible account. Try the worked example.">
+  <meta property="og:image" content="./assets/preview.png">
+  <title>Gezellig — one local gateway for your AI subscriptions</title>
+  <link rel="icon" href="./house.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./site.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <header class="masthead wrap">
+    <a class="brand" href="#top"><img src="./house.svg" width="36" height="36" alt="">GEZELLIG</a>
+    <nav aria-label="Main navigation"><a href="#route">Try the route</a><a href="#start">Get started</a><a href="#reference">Reference</a></nav>
+  </header>
+  <main id="top">
+    <section class="hero wrap" aria-labelledby="headline">
+      <div class="hero-copy">
+        <img class="wordmark" src="./assets/wordmark.webp" alt="Gezellig" width="1880" height="627">
+        <p class="eyebrow">A local gateway for your AI subscriptions</p>
+        <h1 id="headline">ALL YOUR<br><em>MODELS.</em><br>ONE HUTJE.</h1>
+        <p class="lead">Connect your editor once. When a subscription hits its limit, keep working with another eligible account.</p>
+        <a class="hero-cta" href="#route">HIT THE CAP <span aria-hidden="true">↘</span></a>
+      </div>
+      <figure class="hero-art">
+        <img src="./assets/gabber.webp" alt="A smiling orange canal house in purple headphones holds three cable plugs and kicks up its clogs." width="1254" height="1254">
+        <figcaption>ALLE MODELS SAMEN IN 1 HUTJE &lt;3</figcaption>
+      </figure>
+      <span class="hero-stamp" aria-hidden="true">LOCAL<br>LOOPBACK<br>ONLY ★</span>
+    </section>
+    <section id="route" class="experiment" aria-labelledby="route-title">
+      <div class="wrap experiment-inner">
+        <div class="section-intro">
+          <p class="eyebrow">SIDE A / THE ROUTE SAMPLER</p>
+          <h2 id="route-title">HIT THE CAP.<br><em>SEE WHO ANSWERS.</em></h2>
+          <p>Set Codex to Capped. The same request can go to another account. This demo uses sample allowances.</p>
+          <p class="sample-order">Codex goes first and Grok goes last. After a confirmed cap, a compatible editor can use the OpenAI API before Grok if you opt in and the estimate is current.</p>
+        </div>
+        <div class="workbench">
+          <form id="conditions">
+            <fieldset>
+              <legend>Codex allowance</legend>
+              <div class="choices">
+                <label><input type="radio" name="allowance" value="available" checked>Ready</label>
+                <label><input type="radio" name="allowance" value="capped">Capped</label>
+                <label><input type="radio" name="allowance" value="unknown">Unknown</label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>OpenAI API opt-in</legend>
+              <div class="choices">
+                <label><input type="radio" name="key" value="off">Off</label>
+                <label><input type="radio" name="key" value="active" checked>Active</label>
+                <label><input type="radio" name="key" value="expired">Expired</label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Client</legend>
+              <div class="choices">
+                <label><input type="radio" name="client" value="editor" checked>Compatible editor</label>
+                <label><input type="radio" name="client" value="codex">Codex client</label>
+              </div>
+            </fieldset>
+          </form>
+          <div class="result" aria-live="polite" aria-atomic="true">
+            <p class="result-label">Same request</p>
+            <p class="request"><code>gezellig/auto</code></p>
+            <div class="signal-path" aria-label="Sample route">
+              <span data-deck="codex" class="on">01 <b>CODEX</b></span><i aria-hidden="true">→</i><span data-deck="openai">02 <b>OPENAI API</b></span><i aria-hidden="true">→</i><span data-deck="grok">03 <b>GROK</b></span>
+            </div>
+            <p class="result-label">Handled by</p>
+            <p class="model" id="model">codex/gpt-6.3-astra</p>
+            <p class="account" id="account">Codex subscription</p>
+            <p id="reason">Codex has confirmed included allowance and is first in this sample route.</p>
+            <p class="billing" id="billing">Included allowance is available. Check the provider’s paid overage setting.</p>
+            <div class="sleeve">
+              <img id="sleeve-art" src="./assets/sleeves/codex.png" alt="Codex illustrated record sleeve" width="1080" height="1080">
+              <div>
+                <p class="result-label">Collect the sleeve</p>
+                <p id="sleeve-name">Codex edition</p>
+                <a id="download-sleeve" href="./assets/sleeves/codex.png" download="gezellig-codex.png" target="_blank" rel="noopener">Download cover ↓</a>
+                <p id="media-fallback" hidden>Cover unavailable.</p>
+              </div>
+            </div>
+            <button type="button" id="sound-toggle" aria-pressed="false" hidden>Sound off</button>
+          </div>
+        </div>
+        <div class="sample-footer">
+          <p>This fixed sample assumes tools on both models and available Grok allowance. An active opt-in uses a dedicated key with a current local estimate. Check the organization and grant before enabling it. Real accounts and reset order can differ. A named model never falls back.</p>
+          <a id="share" href="#route?allowance=available&amp;key=active&amp;client=editor" target="_blank" rel="noopener">Open this example in a new tab ↗</a>
+        </div>
+        <noscript><p>JavaScript is needed to change the example. The result above shows the default sample.</p></noscript>
+      </div>
+    </section>
+    <section id="start" class="start wrap" aria-labelledby="start-title">
+      <div>
+        <h2 id="start-title">Start with a subscription</h2>
+        <p>Use Node.js 22.13 or newer. Sign in with your provider’s client first. Check paid overage with the provider before sending requests.</p>
+      </div>
+      <img class="setup-art" src="./assets/editors.webp" alt="The house DJs between a terminal and a code editor." width="1350" height="450">
+      <div class="steps">
+        <div class="step">
+          <h3>Install from npm</h3>
+          <p>Install the package, then run the commands from that directory.</p>
+          <div class="code-block"><pre><code>npm install gezellig</code></pre><button type="button" class="copy">Copy</button></div>
+          <p class="copy-status" role="status"></p>
+        </div>
+        <div class="step">
+          <h3>Check the gateway</h3>
+          <p>This checks local setup without sending an inference prompt. If no providers are enabled, it exits with code 1. Run setup in the next step.</p>
+          <div class="code-block"><pre><code>npx gezellig doctor</code></pre><button type="button" class="copy">Copy</button></div>
+          <p class="copy-status" role="status"></p>
+        </div>
+        <div class="step">
+          <h3>Find your accounts</h3>
+          <p>Setup checks signed-in subscriptions. Review the route and usage before making a request.</p>
+          <div class="code-block"><pre><code>npx gezellig setup
+npx gezellig usage</code></pre><button type="button" class="copy">Copy</button></div>
+          <p class="copy-status" role="status"></p>
+        </div>
+        <div class="step">
+          <h3>Send an optional request</h3>
+          <p>Once usage shows an eligible route, this sends a prompt and uses allowance. Check paid overage first.</p>
+          <div class="code-block"><pre><code>npx gezellig ask gezellig/auto "Reply with the word gezellig."</code></pre><button type="button" class="copy">Copy</button></div>
+          <p class="copy-status" role="status"></p>
+        </div>
+      </div>
+    </section>
+    <section id="reference" class="reference">
+      <div class="wrap">
+        <p class="eyebrow">LINER NOTES / WHEN A REQUEST STOPS</p>
+        <h2>Check the account and client</h2>
+        <div class="reference-grid">
+          <div><h3>No automatic route</h3><p>Run <code>npx gezellig setup</code> to check signed-in subscriptions. Review <code>npx gezellig usage</code> for unknown or exhausted allowances.</p></div>
+          <div><h3>API access is separate</h3><p>OpenAI can charge your paid balance once free credits run out. Check the organization and grant, and keep the key out of editor settings. Codex clients cannot use this sample API fallback.</p></div>
+          <div><h3>Connect your editor</h3><p>Use <code>npx gezellig connect</code> to print settings. For a private session, <code>npx gezellig run codex</code> starts a gateway for the client’s lifetime.</p></div>
+        </div>
+        <p class="reference-links"><a href="./USAGE.html">Operator guide</a><a href="./README.html">Project README</a><a href="https://github.com/3rd-Eden/gezellig">GitHub project</a><a href="./USAGE.html#openai-platform-allowance">OpenAI Platform allowance</a></p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">Gezellig <span>Local gateway · MIT</span></footer>
+</body>
+</html>
