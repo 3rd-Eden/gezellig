@@ -3,7 +3,39 @@ import pkg from '../../package.json' with { type: 'json' };
 import { PUBLIC_URL } from '../constants.js';
 
 const jsonFlag = { '--json': ['Write JSON for scripts.'] };
+export const clientCommands = {
+  codex: {
+    description: [
+      'Launch the bundled Codex CLI with a private gateway and model catalog.',
+      'Pass Codex arguments directly. Use gezellig codex -- --help for Codex help.',
+      'To sign in separately, run gezellig enable codex and then gezellig codex login.'
+    ],
+    examples: ['gezellig codex', 'gezellig codex resume --last', 'gezellig codex exec "Summarize this project"'],
+    flags: {}
+  },
+  claude: {
+    description: ['Launch Claude Code with a private gateway. Pass Claude Code arguments directly.'],
+    examples: ['gezellig claude', 'gezellig claude --continue', 'gezellig claude -p "Summarize this project"'],
+    flags: {}
+  },
+  grok: {
+    description: [
+      'Launch Grok Build with a private gateway. Pass Grok arguments directly.',
+      'Grok keeps your local history. Use --continue for the latest session or --resume with a session ID.',
+      'To use Grok as a subscription, run gezellig enable grok and then gezellig grok login.'
+    ],
+    examples: ['gezellig grok', 'gezellig grok --continue', 'gezellig grok sessions list'],
+    flags: {}
+  },
+  opencode: {
+    description: ['Launch OpenCode with a private gateway. Pass OpenCode arguments directly.'],
+    examples: ['gezellig opencode', 'gezellig opencode --continue', 'gezellig opencode run "Summarize this project"'],
+    flags: {}
+  }
+};
+
 export const baseCommands = {
+  ...clientCommands,
   setup: {
     description: [
       'Find signed-in subscriptions and route by the next reset.',
@@ -72,10 +104,10 @@ export const baseCommands = {
   },
   run: {
     description: [
-      'Launch a client with a private gateway.',
+      'Launch a client with a saved route or a specific model.',
       'Use the automatic route or give a provider/model ID. Put client options after --.'
     ],
-    examples: ['gezellig run codex', 'gezellig run claude -- -p "Hello"', 'gezellig run opencode'],
+    examples: ['gezellig run codex', 'gezellig run claude -- -p "Hello"', 'gezellig run grok', 'gezellig run opencode'],
     flags: {}
   },
   serve: {
@@ -91,6 +123,7 @@ export const baseCommands = {
       'gezellig connect <provider/model>',
       'gezellig connect codex --install',
       'gezellig connect claude',
+      'gezellig connect grok',
       'gezellig connect openai',
       'gezellig connect opencode'
     ],
@@ -157,16 +190,23 @@ export function providerLabel(provider) {
 }
 
 /** Render command help with colors only on a terminal. */
-export function renderHelp(stdout, specific, commands) {
+export function renderHelp(stdout, specific, commands, cli = 'gezellig') {
   const width = Math.max(...Object.keys(commands).map(name => name.length));
-  const visible = specific
-    ? commands
-    : Object.fromEntries(
-        Object.entries(commands).map(([name, command]) => [name.padEnd(width), { ...command, flags: {} }])
-      );
+  let visible = commands;
+  if (!specific) {
+    visible = Object.fromEntries(
+      Object.entries(commands).map(([name, command]) => [name.padEnd(width), { ...command, flags: {} }])
+    );
+  } else if (cli !== 'gezellig') {
+    const command = { ...commands[specific] };
+    for (const field of ['description', 'examples']) {
+      command[field] = command[field]?.map(line => line.replaceAll('gezellig ', `${cli} `));
+    }
+    visible = { ...commands, [specific]: command };
+  }
 
   return help(visible, {
-    name: 'gezellig',
+    name: cli,
     version: pkg.version,
     description: 'Local inference gateway at http://gezellig.localhost:8787/v1.',
     color: Boolean(stdout?.isTTY),

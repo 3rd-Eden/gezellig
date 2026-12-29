@@ -99,25 +99,25 @@
     <section id="start" class="start wrap" aria-labelledby="start-title">
       <div>
         <h2 id="start-title">Start with a subscription</h2>
-        <p>Use Node.js 22.13 or newer. Sign in with your provider’s client first. Check paid overage with the provider before sending requests.</p>
+        <p>These commands require Gezellig 2.0.0 or later on <a href="https://www.npmjs.com/package/gezellig">npm</a>. Version <code>0.0.0</code> has no CLI. Use Node.js 22.13 or later with npm. Check paid overage with your provider before sending requests.</p>
       </div>
-      <img class="setup-art" src="./assets/editors.webp" alt="The house DJs between a terminal and a code editor." width="1350" height="450">
+      <img class="setup-art" src="https://raw.githubusercontent.com/3rd-Eden/gezellig/main/assets/editors.webp" alt="The house DJs between a terminal and a code editor." width="1350" height="450">
       <div class="steps">
         <div class="step">
-          <h3>Install from npm</h3>
-          <p>Install the package, then run the commands from that directory.</p>
-          <div class="code-block"><pre><code>npm install gezellig</code></pre><button type="button" class="copy">Copy</button></div>
+          <h3>Open Codex</h3>
+          <p>Run this in your project. Accept the download if npm asks. Gezellig includes Codex and starts the gateway. Follow the sign-in prompt if needed.</p>
+          <div class="code-block"><pre><code>npx gezellig codex</code></pre><button type="button" class="copy">Copy</button></div>
           <p class="copy-status" role="status"></p>
         </div>
         <div class="step">
-          <h3>Check the gateway</h3>
-          <p>This checks local setup without sending an inference prompt. If no providers are enabled, it exits with code 1. Run setup in the next step.</p>
-          <div class="code-block"><pre><code>npx gezellig doctor</code></pre><button type="button" class="copy">Copy</button></div>
+          <h3>Resume your session</h3>
+          <p>Close Codex to stop the gateway. Return to the same project and reopen the conversation. Gezellig starts a new gateway for you.</p>
+          <div class="code-block"><pre><code>npx gezellig codex resume --last</code></pre><button type="button" class="copy">Copy</button></div>
           <p class="copy-status" role="status"></p>
         </div>
         <div class="step">
-          <h3>Find your accounts</h3>
-          <p>Setup checks signed-in subscriptions. Review the route and usage before making a request.</p>
+          <h3>Save a route</h3>
+          <p>To send prompts without an editor, check your signed-in subscriptions and save a route. Review usage before making a request.</p>
           <div class="code-block"><pre><code>npx gezellig setup
 npx gezellig usage</code></pre><button type="button" class="copy">Copy</button></div>
           <p class="copy-status" role="status"></p>
@@ -135,11 +135,11 @@ npx gezellig usage</code></pre><button type="button" class="copy">Copy</button><
         <p class="eyebrow">LINER NOTES / WHEN A REQUEST STOPS</p>
         <h2>Check the account and client</h2>
         <div class="reference-grid">
-          <div><h3>No automatic route</h3><p>Run <code>npx gezellig setup</code> to check signed-in subscriptions. Review <code>npx gezellig usage</code> for unknown or exhausted allowances.</p></div>
+          <div><h3>No automatic route</h3><p>Run <code>npx gezellig doctor</code> to check local settings. If no providers are enabled, run <code>npx gezellig setup</code>. Review <code>npx gezellig usage</code> for unknown or exhausted allowances.</p></div>
           <div><h3>API access is separate</h3><p>OpenAI can charge your paid balance once free credits run out. Check the organization and grant, and keep the key out of editor settings. Codex clients cannot use this sample API fallback.</p></div>
-          <div><h3>Connect your editor</h3><p>Use <code>npx gezellig connect</code> to print settings. For a private session, <code>npx gezellig run codex</code> starts a gateway for the client’s lifetime.</p></div>
+          <div><h3>Connect your editor</h3><p>Use <code>npx gezellig connect</code> to print settings. For a private session, <code>npx gezellig codex</code> starts a gateway for the client’s lifetime.</p></div>
         </div>
-        <p class="reference-links"><a href="./USAGE.html">Operator guide</a><a href="./README.html">Project README</a><a href="https://github.com/3rd-Eden/gezellig">GitHub project</a><a href="./USAGE.html#openai-platform-allowance">OpenAI Platform allowance</a></p>
+        <p class="reference-links"><a href="https://github.com/3rd-Eden/gezellig/blob/main/USAGE.md">Operator guide</a><a href="https://github.com/3rd-Eden/gezellig/blob/main/README.md">Project README</a><a href="https://github.com/3rd-Eden/gezellig">GitHub project</a><a href="https://github.com/3rd-Eden/gezellig/blob/main/USAGE.md#openai-platform-allowance">OpenAI Platform allowance</a></p>
       </div>
     </section>
   </main>

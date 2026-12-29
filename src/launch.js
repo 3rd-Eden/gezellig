@@ -45,7 +45,11 @@ export function subscriptionChild(executable, args, options, signal) {
 }
 
 /** Run a login or editor in the current terminal and forward shutdown signals. */
-export async function launch(executable, args, env) {
+export async function launch(executable, args, env, npmPackage) {
+  if (npmPackage) {
+    args = ['--yes', '--package=' + npmPackage, '--', executable, ...args];
+    executable = 'npx';
+  }
   const child = spawn(executable, args, { stdio: 'inherit', env, windowsHide: true });
   const interrupt = () => child.kill('SIGINT');
   const terminate = () => child.kill('SIGTERM');

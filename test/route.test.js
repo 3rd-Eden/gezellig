@@ -1216,7 +1216,6 @@ test('health keeps the public url and reports the gateway', async () => {
     assert.equal(body.ok, true);
     assert.equal(body.url, 'http://gezellig.localhost:8787/v1');
     assert.equal(body.status, 'ok');
-    assert.equal(pkg.version, '1.0.0');
     assert.equal(body.version, pkg.version);
     assert.equal(body.gateway, true);
     assert.deepEqual(body.providers, [

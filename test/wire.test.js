@@ -46,6 +46,8 @@ test('Messages streams close each block before the next and preserve parallel to
     stream: true,
     system: 'Be brief',
     messages: [
+      { role: 'user', content: 'Copy both values.' },
+      { role: 'system', content: [{ type: 'text', text: 'Keep the original order.' }] },
       { role: 'assistant', content: [
         { type: 'tool_use', id: 'one', name: 'copy', input: { value: 'A' } },
         { type: 'tool_use', id: 'two', name: 'copy', input: { value: 'B' } }
@@ -73,6 +75,11 @@ test('Messages streams close each block before the next and preserve parallel to
   assert.deepEqual(events.at(-2).usage, { input_tokens: 7, output_tokens: 3 });
   assert.equal(events.at(-2).delta.stop_reason, 'tool_use');
   assert.equal(events.at(-1).type, 'message_stop');
+  assert.deepEqual(seen[0].messages.slice(0, 3), [
+    { role: 'system', content: 'Be brief' },
+    { role: 'user', content: 'Copy both values.' },
+    { role: 'system', content: 'Keep the original order.' }
+  ]);
   assert.deepEqual(seen[0].messages.slice(-2), [
     { role: 'tool', toolCallId: 'one', content: 'ok', isError: false },
     { role: 'tool', toolCallId: 'two', content: 'failed', isError: true }

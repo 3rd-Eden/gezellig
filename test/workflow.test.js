@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { workspace } from '../checks/workspace.mjs';
 import { createServer, HOSTNAME } from 'gezellig';
 
@@ -24,6 +27,7 @@ test('provider help works before setup and while disabled without changing selec
   assert.match((await run(['help', 'cursor'], options)).stdout, /gezellig enable cursor/);
   assert.match((await run(['help', 'unknown'], { code: 1 })).stderr, /Unknown command: unknown/);
   assert.match((await run(['codex', 'login'], { code: 1 })).stderr, /enable codex/);
+  assert.match((await run(['grok', 'login'], { code: 1 })).stderr, /enable grok/);
 });
 
 test('first use, provider changes and a running gateway share the same selection', async t => {
@@ -173,6 +177,14 @@ test('client settings reference the gateway token without embedding its value', 
   const open = await run(['connect', 'opencode', model], { env });
   assert.equal(open.json().provider.gezellig.options.apiKey, '{env:GEZELLIG_TOKEN}');
   assert.ok(!open.stdout.includes(env.GEZELLIG_TOKEN));
+  const grok = await run(['connect', 'grok', model, '-j'], { env });
+  assert.equal(grok.json().model, model);
+  assert.match(grok.json().url, /\/v1$/);
+  assert.ok(grok.json().config.includes('base_url = "' + grok.json().url + '"'));
+  assert.match(grok.json().config, /env_key = "GEZELLIG_TOKEN"/);
+  assert.match(grok.json().config, /session_summary = "retail\/pepper-1"/);
+  assert.match(grok.json().config, /\[model\."retail\/pepper-1"\]/);
+  assert.ok(!grok.stdout.includes(env.GEZELLIG_TOKEN));
   for (const invalid of ["retail/quote'", 'retail/$(run)', 'invalid', 'retail/\nabc']) {
     await run(['connect', 'openai', invalid], { env, code: 1 });
   }
@@ -193,6 +205,117 @@ test('run forwards options to the bundled client and reports a missing client', 
   const missing = await run(['run', 'claude', 'codex/example', '--', '--version'], { code: 1 });
   assert.match(missing.stderr, /Install claude/);
   await run(['run', 'not-a-client', '--', '--version'], { code: 1 });
+});
+
+test('a failed Codex session closes its gateway and removes its catalog', async function privateSession(t) {
+  const { run, home, env } = await workspace(t);
+  await mkdir(env.CODEX_HOME, { mode: 0o700 });
+  const config = join(env.CODEX_HOME, 'config.toml');
+  const original = 'cli_auth_credentials_store = "file"\n';
+  await writeFile(config, original);
+  await run(['enable', 'codex']);
+
+  const { stderr } = await run(
+    [
+      'run', 'codex', 'codex/offline-test', '--', 'exec', '--ephemeral', '--sandbox', 'read-only',
+      '--skip-git-repo-check', 'Check the local connection'
+    ],
+    { code: 1 }
+  );
+  assert.match(stderr, /model: codex\/offline-test/);
+  assert.match(stderr, /401 Unauthorized: Run gezellig codex login/);
+  const endpoint = stderr.match(/http:\/\/127\.0\.0\.1:\d+\/v1\/responses/)?.[0];
+  assert.ok(endpoint, 'Codex should use the private loopback endpoint');
+  await assert.rejects(fetch(endpoint), error => error.cause?.code === 'ECONNREFUSED');
+  assert.equal((await readdir(home)).some(name => name.startsWith('gezellig-client-')), false);
+  assert.equal(await readFile(config, 'utf8'), original);
+});
+
+test('Grok refuses to start without access to its history and keeps the original files', async function history(t) {
+  const { home, run } = await workspace(t);
+  const profile = join(home, 'Grok profile');
+  const config = join(profile, 'config.toml');
+  const sessions = join(profile, 'sessions');
+  const blocked = join(profile, 'agent-host');
+  await mkdir(sessions, { recursive: true });
+  await Promise.all([
+    run(['enable', 'codex']),
+    writeFile(config, '[cli]\nshow_tips = false\n'),
+    writeFile(join(sessions, 'keep'), 'saved'),
+    writeFile(blocked, 'keep this file')
+  ]);
+  const result = await run(['run', 'grok', 'codex/offline-test', '--', '--continue'], {
+    env: { GROK_HOME: profile }, code: 1
+  });
+  assert.match(result.stderr, /Cannot open Grok history.*GROK_HOME/);
+  assert.ok(result.stderr.includes(blocked));
+  assert.equal(await readFile(config, 'utf8'), '[cli]\nshow_tips = false\n');
+  assert.equal(await readFile(join(sessions, 'keep'), 'utf8'), 'saved');
+  assert.equal(await readFile(blocked, 'utf8'), 'keep this file');
+  const folders = join(profile, 'gezellig');
+  for (const name of await readdir(folders)) {
+    await assert.rejects(stat(join(folders, name, 'config.toml')), { code: 'ENOENT' });
+  }
+});
+
+test('shortcuts forward client flags without a sign-in for help or version', async function shortcuts(t) {
+  const { run, store } = await workspace(t);
+  const [version, help, claude, grok, opencode, overview] = await Promise.all([
+    run(['codex', '--version']),
+    run(['codex', '-m', 'codex/example', 'exec', '--json', '--help']),
+    run(['claude', '-p', 'hello', '--output-format', 'json'], { code: 1 }),
+    run(['grok', '-p', 'hello'], { code: 1 }),
+    run(['opencode', 'run', '--format', 'json', 'hello'], { code: 1 }),
+    run(['--help'])
+  ]);
+  assert.match(version.stdout, /^codex-cli \d+\.\d+\.\d+/);
+  assert.match(help.stdout, /Usage: codex exec/);
+  assert.match(claude.stderr, /Install claude/);
+  assert.match(grok.stderr, /Grok Build/);
+  assert.match(opencode.stderr, /Install opencode/);
+  for (const client of ['codex', 'claude', 'grok', 'opencode']) {
+    assert.match(overview.stdout, new RegExp(client + '\\s+Launch'));
+  }
+  assert.equal((await store.status('enabled')).exists, false);
+  assert.equal((await store.status('route')).exists, false);
+});
+
+test('a signed-out shortcut keeps piped input private and saves no settings', async function signedOut(t) {
+  const { run, store } = await workspace(t, { secrets: ['private-input'] });
+  const first = await run(['codex', 'exec', '--json', '-'], { code: 1, input: 'private-input' });
+  assert.equal(first.stdout, '');
+  assert.match(first.stderr, /gezellig codex in a terminal to sign in/);
+  assert.match(first.stderr, /gezellig enable codex and then gezellig codex login/);
+  assert.equal((await store.status('enabled')).exists, false);
+  assert.equal((await store.status('route')).exists, false);
+});
+
+test('npx users can copy the next command without a global install', async function npxHelp(t) {
+  const { run } = await workspace(t);
+  const env = { npm_lifecycle_event: 'npx' };
+  const [help, setup, launch, direct] = await Promise.all([
+    run(['help', 'codex'], { env }),
+    run(['setup', 'codex'], { env, code: 1 }),
+    run(['codex'], { env, code: 1 }),
+    run(['help', 'codex'])
+  ]);
+  assert.match(help.stdout, /\$ npx gezellig codex resume --last/);
+  assert.match(setup.stdout, /npx gezellig codex login/);
+  assert.match(launch.stderr, /npx gezellig enable codex and then npx gezellig codex login/);
+  assert.match(direct.stdout, /\$ gezellig codex resume --last/);
+});
+
+test('the Codex client respects provider selection and a cleared route', async function savedSettings(t) {
+  const { run, store } = await workspace(t);
+  await run(['enable', 'retail']);
+  const disabled = await run(['codex'], { code: 1 });
+  assert.match(disabled.stderr, /No enabled subscription/);
+  assert.deepEqual(await store.get('enabled'), ['retail']);
+  await run(['route', 'clear']);
+  const cleared = await run(['codex'], { code: 1 });
+  assert.match(cleared.stderr, /gezellig route auto/);
+  assert.deepEqual(await store.get('route'), []);
+  assert.deepEqual(await store.get('enabled'), ['retail']);
 });
 
 test('live diagnostics require subscriptions and cannot fall back to a key or relay', async t => {
@@ -216,7 +339,7 @@ test('live diagnostics require subscriptions and cannot fall back to a key or re
 });
 
 test('installing a Codex profile is idempotent and preserves the main config and manual edits', async t => {
-  const { run, home, store } = await workspace(t);
+  const { run, home, store, env: isolated } = await workspace(t);
   await store.set('enabled', ['codex']);
   await store.set('route', ['codex/example']);
   const env = { PATH: dirname(process.execPath), GEZELLIG_TOKEN: 'only-for-the-test' };
@@ -225,6 +348,7 @@ test('installing a Codex profile is idempotent and preserves the main config and
   assert.equal(first.created, true);
   assert.equal(first.path, join(home, '.codex', 'gezellig.config.toml'));
   const settings = await readFile(first.path, 'utf8');
+  assert.ok(settings.includes('model_catalog_json = ' + JSON.stringify(first.catalog)));
   assert.match(settings, /model = "gezellig\/auto"/);
   assert.match(settings, /env_key = "GEZELLIG_TOKEN"/);
   assert.match(settings, /http_headers = \{ "x-gezellig-client" = "codex" \}/);
@@ -234,6 +358,13 @@ test('installing a Codex profile is idempotent and preserves the main config and
     assert.equal((await stat(first.path)).mode & 0o777, 0o600);
     assert.equal((await stat(first.catalog)).mode & 0o777, 0o600);
   }
+  const codex = fileURLToPath(import.meta.resolve('@openai/codex/bin/codex.js'));
+  const prompt = await promisify(execFile)(
+    process.execPath,
+    [codex, '--profile', 'gezellig', 'debug', 'prompt-input', 'Check this profile'],
+    { cwd: home, env: { ...isolated, ...env }, timeout: 15000 }
+  );
+  assert.equal(JSON.parse(prompt.stdout).at(-1).content[0].text, 'Check this profile');
   const main = join(home, '.codex', 'config.toml');
   await writeFile(main, '# user settings\n');
   assert.equal((await install(0)).json().created, false);

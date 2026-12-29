@@ -11,6 +11,22 @@ npm test
 
 The suite uses local fixtures and loopback connections. It needs no provider sign-in or paid requests.
 
+## Release a change
+
+Run `npm run changeset` for a change that affects users. Choose **patch** for a fix, **minor** for a compatible feature or **major** for a breaking change. Describe the effect and any upgrade steps. Commit the new file in `.changeset/` with your change. Run `npm run changeset -- status --verbose` to see the proposed version.
+
+1. Open a pull request with your changeset. The [Release workflow](https://github.com/3rd-Eden/gezellig/actions/workflows/release.yml) checks that the proposed package can start the included Codex CLI in an empty project. Merge into `main` when the tests pass.
+2. Review the version, lockfile and changelog in **Release Gezellig**. Changesets updates this pull request as more changes arrive. To prepare it manually, run `npm run version-packages` on a branch and open a PR with the resulting changes.
+3. Merge the release PR when you want to publish. The workflow tests the merge, checks the exact archive and publishes it to npm with provenance. Changesets creates the Git tag and GitHub release.
+
+If publication fails, correct the cause and run **Release → Run workflow** on `main`. Changesets checks the registry and skips versions that are already there.
+
+### Maintainer setup
+
+- For automatic release PRs, enable **Allow GitHub Actions to create and approve pull requests** in [Actions settings](https://github.com/3rd-Eden/gezellig/settings/actions). The workflow leaves approval and merge to a maintainer.
+- In [GitHub environments](https://github.com/3rd-Eden/gezellig/settings/environments), limit the `npm` environment to the `main` branch. Only the publish job requests an OIDC token.
+- When the first release PR is ready, add a [trusted publisher](https://docs.npmjs.com/trusted-publishers/) in the [npm package settings](https://www.npmjs.com/package/gezellig/access). Choose GitHub Actions, owner `3rd-Eden`, repository `gezellig`, workflow filename `release.yml` and environment `npm`. Allow `npm publish`. The workflow needs no npm token. Complete the first publish within two days of adding the publisher.
+
 ## Check a local Platform endpoint
 
 Opt in to this check with a local llama.cpp server on `127.0.0.1`. Serve a tool-capable model as `gpt-6.3-astra` with support for the models, Responses and input token counting endpoints and the `required` tool choice. The check runs real inference over loopback and uses your machine’s compute.
@@ -33,10 +49,14 @@ These optional checks send prompts over the network and spend subscription allow
 
 Run `npm run test:live` to check available signed-in subscriptions. Use `npm run test:live -- codex` to restrict the check to Codex.
 
+To check the launchers end to end, put Claude Code (`claude`), Grok Build (`grok`) and OpenCode (`opencode`) on your path. Gezellig includes Codex. Run `npm run test:clients` for the ChatGPT subscription or `npm run test:clients -- grok` for the Grok subscription.
+
+Each run uses one signed-in provider and temporary Gezellig settings. Each client reads a random code from a new project file. The check verifies the answer and the gateway’s subscription model for both the prompt and the tool result. It also deletes the test file and resumes Grok Build on a new gateway to check that the conversation still contains the code. Clients can send extra requests for session titles. These checks are separate from `npm test`.
+
 ## Preview the site
 
 ```sh
 npm run preview:build
 ```
 
-Open `site/dist/index.html` in a browser. Rebuild after editing a guide to see the changes offline.
+Open `docs/dist/index.html` in a browser. Rebuild after editing a guide to see the changes offline.
