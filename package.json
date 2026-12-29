@@ -38,13 +38,16 @@
   ],
   "repository": {
     "type": "git",
-    "url": "github.com/3rd-Eden/gezellig"
+    "url": "git+https://github.com/3rd-Eden/gezellig.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "license": "MIT",
   "author": "Arnout Kazemier",
   "type": "module",
   "bin": {
-    "gezellig": "./src/bin.js"
+    "gezellig": "src/bin.js"
   },
   "main": "./src/server.js",
   "exports": {
@@ -56,9 +59,12 @@
   },
   "scripts": {
     "start": "node src/bin.js serve",
-    "preview:build": "node site/build.mjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
+    "preview:build": "node docs/build.mjs",
     "test": "node --test \"test/**/*.test.js\"",
     "test:live": "node src/bin.js doctor --live",
+    "test:clients": "node checks/clients-live.mjs",
     "test:platform": "node --test checks/platform-local.mjs"
   },
   "dependencies": {
@@ -91,6 +97,7 @@
     "VISION.md"
   ],
   "devDependencies": {
+    "@changesets/cli": "3.2.0",
     "acorn": "8.19.2",
     "acorn-walk": "8.3.5",
     "marked": "18.4.4",

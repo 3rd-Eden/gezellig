@@ -39,7 +39,7 @@ test('dependencies are only the named packages', async function dependencies() {
   assert.equal(pkg.dependencies['ai-sdk-cost-calculator'], '7.3.2');
   assert.equal(pkg.dependencies['@modelcontextprotocol/server'], '2.6.0');
   assert.equal(pkg.type, 'module');
-  assert.equal(pkg.bin.gezellig, './src/bin.js');
+  assert.equal(pkg.bin.gezellig, 'src/bin.js');
   assert.equal(pkg.engines.node, '>=22.13');
 });
 
