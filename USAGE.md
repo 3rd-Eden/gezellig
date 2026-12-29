@@ -2,9 +2,13 @@
 
 ## First run
 
-Use Node.js 22.13 or later. Node.js 24 or later supports clients that compress requests with Zstandard. Install it with `npm install gezellig` and run the following commands from that directory.
+The commands in this guide require Gezellig 2.0.0 or later on [npm](https://www.npmjs.com/package/gezellig). Version `0.0.0` has no CLI. Use Node.js 22.13 or later with npm. Use Node.js 24 or later for clients that compress requests with Zstandard.
 
-Sign in to Codex with ChatGPT first. If you have not signed in, run `npx gezellig enable codex` and `npx gezellig codex login`, then complete the sign-in in Codex.
+Run `npx gezellig codex` in your project. If npm asks to download Gezellig, confirm the prompt. The download includes Codex and stays in the npm cache. You can also run `npx gezellig claude`, `npx gezellig grok` or `npx gezellig opencode`. Each command [starts a client](#start-a-client) and a private gateway. Follow the terminal prompt if you need to sign in. If `gezellig` is on your path, omit `npx`.
+
+**Check paid overage before you start.** If the provider allows extra spending, turn it off there for an included-usage-only account. Gezellig checks the reported allowance before a new turn. Estimates can lag and the last turn can cross a spending threshold. A percentage is not a spending cap.
+
+To save a route and send a prompt without an editor, use the following commands.
 
 ```sh
 npx gezellig setup
@@ -17,10 +21,6 @@ Setup checks the signed-in subscription without sending a prompt. Check the usag
 To check other signed-in subscriptions, run `npx gezellig setup codex grok` or name the providers you want. Setup saves verified providers and a route called `gezellig/auto`. An exhausted account can stay on the route and become available after its reset.
 
 `npx gezellig usage` shows the next model for text and tools, remaining percentages and reset times. Terminal output uses your local time. Use `npx gezellig usage --json` for provider timestamps and the full route.
-
-For a session with a private loopback gateway, run `npx gezellig run codex`, `npx gezellig run claude` or `npx gezellig run opencode`. Each launch gets its own port and token. The gateway stops when the client exits and leaves the client’s normal model settings alone.
-
-**Check paid overage before you start.** If the provider allows extra spending, turn it off there for an included-usage-only account. Gezellig checks the reported allowance before a new turn. Estimates can lag and the last turn can cross a spending threshold. A percentage is not a spending cap.
 
 ## Choose accounts
 
@@ -72,15 +72,30 @@ For a fixed order, pass the full model IDs from `npx gezellig models`. The first
 
 ## Start a client
 
-```sh
-npx gezellig run codex
-npx gezellig run claude
-npx gezellig run opencode
-```
+Run one command in the project you want the client to use. Each launcher starts a loopback gateway on a free port with a private token. You can keep other sessions open. The client runs in your project and handles its own tools and approvals. When the client exits, Gezellig stops its gateway and removes any temporary catalog.
 
-Run one command in the project you want the client to use. Claude Code and OpenCode must be on your path. Supply a model after the client, for example `npx gezellig run claude grok/grok-4.7`. Pass client flags after `--`, as in `npx gezellig run codex -- exec "Summarize this project"`. The client retains its working directory, approval settings and access to its tools.
+| Command | What opens | Resume the latest session in this project |
+| --- | --- | --- |
+| `npx gezellig codex` | Bundled Codex CLI with a temporary model catalog | `npx gezellig codex resume --last` |
+| `npx gezellig claude` | Claude Code with the Messages endpoint | `npx gezellig claude --continue` |
+| `npx gezellig grok` | Grok Build with a temporary model catalog | `npx gezellig grok --continue` |
+| `npx gezellig opencode` | OpenCode with the Gezellig provider | `npx gezellig opencode --continue` |
 
-For Grok tools, Gezellig uses a temporary Grok home and points Grok at its existing sign-in file. A private MCP server exposes only the client tools for the current turn. No MCP registration or folder trust is needed in your own Grok settings. With managed settings, an external login command or a configuration overlay, Grok can be limited to text. Check the Tools line in `npx gezellig usage`.
+**Resume a conversation.** The client saves the conversation. Each launch starts a new gateway. If Codex prints `codex resume <id>` on exit, use `npx gezellig codex resume <id>` with that ID. To choose a Grok session, run `npx gezellig grok sessions list`, then `npx gezellig grok --resume <id>` with the ID from the list. You can list sessions without an active subscription. Check your route before you resume because the client can send earlier messages to the selected provider.
+
+**First launch.** With no saved route, Gezellig checks signed-in subscriptions. If you selected providers earlier, it checks only enabled subscriptions. It picks a verified model with tools from the allowance that resets first. It prints the model on stderr and stays with that model unless you choose another. This leaves your saved settings alone. Codex, Grok Build and OpenCode also list other eligible subscription models.
+
+**Saved route.** The client starts on `gezellig/auto`. The client name does not select a provider. For example, `npx gezellig codex` can use Grok even when the Codex provider is disabled. A cleared route stays off. Use `npx gezellig route auto` to restore automatic routing.
+
+**Missing sign-in or client.** In a terminal, choose a subscription and complete sign-in in the provider’s client. Gezellig checks the account again and continues. If Claude Code, Grok Build or OpenCode is missing from your path, Gezellig asks before using `npx` to run `@anthropic-ai/claude-code`, [`@xai-official/grok`](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/npm/grok/README.md) or `opencode-ai`. For scripts, install the client and sign in first. Gezellig leaves piped input for the client.
+
+**Help and explicit models.** Use `npx gezellig help codex` for launcher help or `npx gezellig codex -- --help` for Codex help. The separate `npx gezellig codex login` command still signs in to the enabled Codex provider. To pin an enabled model, use `npx gezellig run claude grok/grok-4.7` with a listed ID. The `run` form requires a saved route or a model ID and takes client arguments after `--`.
+
+**Grok Build as a client.** You can run `npx gezellig grok` with a ChatGPT subscription and no Grok login. Grok calls the private gateway token an API key. Both `grok` and `npx gezellig grok` use Grok’s [local session history](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md) in `GROK_HOME` (normally `~/.grok`). Deleting a session removes it from both.
+
+Gezellig gives each open Grok window a separate folder under `$GROK_HOME/gezellig`. It links each folder to the same history, applies managed policies and removes the gateway’s [model settings](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md) on exit. Your personal `config.toml` and login stay separate. To use your personal settings too, see `npx gezellig connect grok` below.
+
+**Grok as a subscription.** Use `npx gezellig enable grok` and `npx gezellig grok login` to sign in. For tools, Gezellig points the provider at its existing sign-in file. A private MCP server exposes only the client tools for the current turn. With managed settings, an external login command or a configuration overlay, Grok can be limited to text. Check the Tools line in `npx gezellig usage`.
 
 ## Connect an existing editor
 
@@ -91,13 +106,14 @@ Run `npx gezellig serve` in a separate terminal. Use the printed base URL. The d
 | `npx gezellig connect` | Show provider status and client settings. |
 | `npx gezellig connect openai` | Print OpenAI-compatible environment variables. Set the model in the client if it ignores `OPENAI_MODEL`. |
 | `npx gezellig connect claude` | Print Claude Code variables. The Messages client uses the URL without `/v1`. |
+| `npx gezellig connect grok` | Print Grok Build settings for `~/.grok/config.toml`. Merge the settings into existing tables. The default model and session summaries use the gateway. |
 | `npx gezellig connect opencode` | Print an OpenCode provider configuration. The first `gezellig/` selects the OpenCode provider. The rest is the gateway model ID. |
 | `npx gezellig connect codex` | Print settings for a Codex Responses provider. |
 | `npx gezellig connect codex --install` | Add a named Codex profile and its model catalog. Run `codex --profile gezellig` with a compatible CLI. |
 
-Each command takes an optional model ID after the client name. Settings are printed unless you use `--install`. The installer creates `gezellig.config.toml` and `gezellig.models.json` in `CODEX_HOME` or `~/.codex`. It leaves the main configuration intact and refuses to replace different files. To remove the profile, remove only these two files. For an older Codex CLI, use `npx gezellig run codex` to get the bundled version and a temporary catalog.
+Each command takes an optional model ID after the client name. Settings are printed unless you use `--install`. The installer creates `gezellig.config.toml` and `gezellig.models.json` in `CODEX_HOME` or `~/.codex`. The profile sets [`model_catalog_json`](https://developers.openai.com/codex/config-reference/) to that catalog, which contains the selected model or `gezellig/auto`. It leaves the main configuration intact and refuses to replace different files. To remove the profile, remove only these two files. For a temporary catalog and the bundled version, use `npx gezellig codex`.
 
-To require authentication for the shared server, set `GEZELLIG_TOKEN` to a private random value before running `serve` and `connect`. Give the same value to your client as its local API key. Both `Authorization: Bearer …` and `x-api-key` work. Without a token, local processes can use the gateway. The placeholder `not-used` satisfies clients that require a key field. Never put a provider credential in a gateway client. Prefer `run` for automatic session-only authentication.
+To require authentication for the shared server, set `GEZELLIG_TOKEN` to a private random value before running `serve` and `connect`. Give the same value to your client as its local API key. Both `Authorization: Bearer …` and `x-api-key` work. Without a token, local processes can use the gateway. The placeholder `not-used` satisfies clients that require a key field. Never put a provider credential in a gateway client. The launchers handle session authentication for you.
 
 ## HTTP interface
 

@@ -16,32 +16,32 @@ if (major < 22 || (major === 22 && minor < 13)) {
 await rm(dist, { recursive: true, force: true });
 
 const files = [
-  'site/index.html',
-  'site/site.css',
-  'site/site.js',
-  'site/house.svg',
-  'site/assets/wordmark.webp',
-  'site/assets/gabber.webp',
-  'site/assets/preview.png',
-  'site/assets/fonts/anton-LICENSE.txt',
-  'site/assets/fonts/anton.woff2',
-  'site/assets/fonts/ibm-plex-mono-LICENSE.txt',
-  'site/assets/fonts/ibm-plex-mono.woff2',
-  'site/assets/fonts/space-grotesk-LICENSE.txt',
-  'site/assets/fonts/space-grotesk.woff2',
-  'site/assets/sleeves/codex.png',
-  'site/assets/sleeves/grok.png',
-  'site/assets/sleeves/openai.png',
-  'site/assets/sounds/codex.mp3',
-  'site/assets/sounds/grok.mp3',
-  'site/assets/sounds/openai.mp3',
+  'LICENSE',
+  'docs/site.css',
+  'docs/site.js',
+  'docs/house.svg',
+  'docs/assets/wordmark.webp',
+  'docs/assets/gabber.webp',
+  'docs/assets/preview.png',
+  'docs/assets/fonts/anton-LICENSE.txt',
+  'docs/assets/fonts/anton.woff2',
+  'docs/assets/fonts/ibm-plex-mono-LICENSE.txt',
+  'docs/assets/fonts/ibm-plex-mono.woff2',
+  'docs/assets/fonts/space-grotesk-LICENSE.txt',
+  'docs/assets/fonts/space-grotesk.woff2',
+  'docs/assets/sleeves/codex.png',
+  'docs/assets/sleeves/grok.png',
+  'docs/assets/sleeves/openai.png',
+  'docs/assets/sounds/codex.mp3',
+  'docs/assets/sounds/grok.mp3',
+  'docs/assets/sounds/openai.mp3',
   'assets/gezellig.png',
   'assets/route.gif',
   'assets/editors.webp',
   'examples/litellm-key.mjs',
   'src/providers/retail/bots.js'
 ];
-const destinations = files.map(file => join(dist, file.replace(/^site\//, '')));
+const destinations = files.map(file => join(dist, file.replace(/^docs\//, '')));
 await Promise.all([...new Set(destinations.map(dirname))].map(directory => mkdir(directory, { recursive: true })));
 await Promise.all(files.map((file, index) => copyFile(join(root, file), destinations[index])));
 
@@ -50,6 +50,10 @@ const guides = new Map([
   ['USAGE.md', 'Operator guide'],
   ['CONTRIBUTING.md', 'Contributor guide']
 ]);
+
+// GitHub Pages serves docs/ directly. The offline preview includes the guides and artwork.
+const index = await readFile(join(site, 'index.html'), 'utf8');
+let preview = index.replaceAll('https://raw.githubusercontent.com/3rd-Eden/gezellig/main/assets/', './assets/');
 
 const renderer = new Marked(gfmHeadingId(), {
   walkTokens(token) {
@@ -60,6 +64,8 @@ const renderer = new Marked(gfmHeadingId(), {
 });
 
 for (const [source, title] of guides) {
+  const pageName = source.replace('.md', '.html');
+  preview = preview.replaceAll(`https://github.com/3rd-Eden/gezellig/blob/main/${source}`, `./${pageName}`);
   const markdown = await readFile(join(root, source), 'utf8');
   const html = renderer.parse(markdown);
   const page = `<!doctype html>
@@ -78,7 +84,8 @@ for (const [source, title] of guides) {
 </body>
 </html>
 `;
-  await writeFile(join(dist, source.replace('.md', '.html')), page);
+  await writeFile(join(dist, pageName), page);
 }
 
-console.log('Portable preview built in site/dist/');
+await writeFile(join(dist, 'index.html'), preview);
+console.log('Portable preview built in docs/dist/');

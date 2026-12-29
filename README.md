@@ -6,19 +6,51 @@ Use the AI subscriptions you already have from the editor or agent you choose. G
 
 > Gezellig alle models samen in 1 hutje <3
 
-## Install
+## Start a coding session
 
-Use Node.js 22.13 or later. Node.js 24 or later is recommended for clients that compress requests with Zstandard.
+Once [npm](https://www.npmjs.com/package/gezellig) lists Gezellig 2.0.0 or later, run this command in your project. Version `0.0.0` has no CLI.
 
 ```sh
-npm install gezellig
+npx gezellig codex
 ```
 
-Run the commands below from the directory where you installed the package.
+Use Node.js 22.13 or later with npm. Use Node.js 24 or later for clients that compress requests with Zstandard. On the first run, `npx` may ask to download Gezellig. The download includes Codex and stays in the npm cache. Your project’s dependencies stay unchanged.
 
-## Get your first reply
+Gezellig checks your subscriptions, starts a private gateway and opens Codex with the available models in the picker. If you need to sign in, follow the terminal prompt. Check your provider’s paid overage settings before you send a prompt. Close Codex to stop the gateway.
 
-Start with one subscription. Sign in to Codex with ChatGPT first. If you have not signed in, run `npx gezellig enable codex` followed by `npx gezellig codex login` and complete the sign-in in Codex.
+For Claude Code, Grok Build or OpenCode, run `npx gezellig claude`, `npx gezellig grok` or `npx gezellig opencode`. Gezellig can run a missing client through `npx` with your permission. If `gezellig` is already on your path, omit `npx`.
+
+The command chooses the client. Your [saved route](USAGE.md#choose-the-route) chooses the subscription. Without a saved route, Gezellig selects one verified subscription with tools, preferring the next reset. It prints the model and keeps that choice for the session unless you change it. For example, you can use Grok inside Codex.
+
+## Resume a session
+
+When you quit, Gezellig stops the private gateway. Each client keeps its own conversation history. Return to the same project folder and resume with the same client. Gezellig starts a new gateway for you.
+
+[Check your route](USAGE.md#choose-the-route) before you resume. The client can send earlier messages to the selected provider.
+
+Use `--last` or `--continue` for the latest session. If your client prints a resume command on exit, put `npx gezellig` before it to use your subscription through Gezellig. To reopen an earlier conversation, replace `<id>` with its session ID.
+
+**Codex**\
+`npx gezellig codex resume --last`\
+`npx gezellig codex resume <id>`
+
+**Claude Code**\
+`npx gezellig claude --continue`\
+`npx gezellig claude --resume <id>`
+
+**Grok Build**\
+`npx gezellig grok --continue`\
+`npx gezellig grok --resume <id>`
+
+**OpenCode**\
+`npx gezellig opencode --continue`\
+`npx gezellig opencode --session <id>`
+
+Forgot the Grok session ID? Run `npx gezellig grok sessions list`. It shows the same local sessions as `grok sessions list`.
+
+## Send a prompt without an editor
+
+To save a route and send a prompt from the terminal, run the following commands. Check the usage output before you send the prompt.
 
 ```sh
 npx gezellig setup
@@ -26,15 +58,13 @@ npx gezellig usage
 npx gezellig ask gezellig/auto "Reply with the word gezellig."
 ```
 
-Setup checks the signed-in account and saves a route. Check the usage output before sending the prompt. The request uses the selected allowance. The model appears on stderr and the reply on stdout.
-
-The selected model and reply depend on your account and its available models.
+The request uses the selected allowance. The model appears on stderr and the reply on stdout.
 
 If setup finds no verified subscription, check the sign-in and run setup again. For Codex, run `npx gezellig enable codex`, then `npx gezellig codex login` and `npx gezellig setup codex`. Check `npx gezellig usage` again before retrying.
 
 ## Choose a route
 
-To include Grok Build, install and sign in to the Grok CLI, then check both accounts.
+To use the Grok subscription, install and sign in to the Grok CLI, then check both accounts.
 
 ```sh
 npx gezellig setup codex grok
@@ -45,12 +75,7 @@ npx gezellig ask gezellig/auto "Reply with the word gezellig."
 
 ![Two signed-in subscriptions form a route and Grok handles the example request](assets/route.gif)
 
-In this run, Grok reset first, followed by Codex. The request printed the following model on stderr and reply on stdout.
-
-```text
-Model: grok/grok-4.7
-gezellig
-```
+In this run, Grok reset first, followed by Codex. The command printed `Model: grok/grok-4.7` on stderr and the reply `gezellig` on stdout.
 
 GitHub Copilot can also be added with `npx gezellig setup copilot` after signing in to its CLI.
 
@@ -64,7 +89,7 @@ Automatic routing prefers the verified allowance that resets first. Text and too
 
 ![Two editor choices connecting to the same local gateway](assets/editors.webp)
 
-For a session with a private gateway, run `npx gezellig run codex`, `npx gezellig run claude` or `npx gezellig run opencode` from your working project. Claude Code and OpenCode must be installed separately.
+Pass client arguments directly, as in `npx gezellig codex exec "Summarize this project"`. To pin a model or use a named Codex profile, see [Start a client](USAGE.md#start-a-client).
 
 For an existing compatible client, run `npx gezellig serve` in one terminal and `npx gezellig connect` in another. Use the URL printed by the server, usually `http://gezellig.localhost:8787/v1`. See [the operator guide](USAGE.md) for client settings, authentication and recovery.
 
