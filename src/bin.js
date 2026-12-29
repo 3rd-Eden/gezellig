@@ -6,10 +6,13 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Storage } from 'cli-storage';
 import semver from 'semver';
-import { baseCommands, commandTable, providerCommand, providerLabel, renderHelp } from './cli/help.js';
+import {
+  baseCommands, clientCommands, commandTable, providerCommand, providerLabel, renderHelp
+} from './cli/help.js';
+import { launchSession } from './cli/clients.js';
 import pkg from '../package.json' with { type: 'json' };
 import { HOSTNAME, PORT, PUBLIC_URL } from './constants.js';
-import { installCodex, runClient, snippets } from './connect.js';
+import { installCodex, snippets } from './connect.js';
 import { hostnameStatus, hostsBlock, removeHostsBlock } from './hosts.js';
 import { configureRoute, showUsage } from './cli/routing.js';
 import { verifyAccounts } from './cli/live.js';
@@ -35,31 +38,34 @@ export function nodeVersionOk(version = process.versions.node, minimum = pkg.eng
 export async function main(argv = process.argv, io = {}) {
   const stdout = io.stdout || process.stdout;
   const stderr = io.stderr || process.stderr;
+  const env = io.env || process.env;
+  const cli = env.npm_lifecycle_event === 'npx' ? 'npx gezellig' : 'gezellig';
   const writeOut = text => writeLine(stdout, text);
   const writeErr = text => writeLine(stderr, text);
+  const input = argv.slice(2).map(String);
+  const shortcut =
+    Object.hasOwn(clientCommands, input[0]) &&
+    !(['codex', 'grok'].includes(input[0]) && input[1] === 'login') &&
+    !(input.length === 2 && ['--help', '-h'].includes(input[1]));
+  let forwarded = [];
+  if (shortcut) {
+    forwarded = input.splice(1);
+    if (forwarded[0] === '--') forwarded.shift();
+    input.unshift('run');
+  } else if (input[0] === 'run' && input.includes('--')) {
+    forwarded = input.splice(input.indexOf('--')).slice(1);
+  }
+
   let parsed;
+  let positionals;
   try {
-    parsed = parseArgs({ args: argv.slice(2).map(String), options, allowPositionals: true, tokens: true });
+    ({ values: parsed, positionals } = parseArgs({ args: input, options, allowPositionals: true }));
   } catch {
-    writeErr('Unknown option. Run gezellig --help. Use -- before a value that starts with a dash.');
+    writeErr(`Unknown option. Run ${cli} --help. Use -- before a value that starts with a dash.`);
 
     return 1;
   }
-  const { values, tokens, positionals: allPositionals } = parsed;
-  parsed = values;
-  const separator = tokens.findIndex(token => token.kind === 'option-terminator');
-  const forwarded =
-    allPositionals[0] === 'run' && separator !== -1
-      ? tokens.slice(separator + 1).map(token => token.value)
-      : [];
-  const positionals = [];
-  if (separator !== -1 && allPositionals[0] === 'run') {
-    for (const token of tokens.slice(0, separator)) {
-      if (token.kind === 'positional') positionals.push(token.value);
-    }
-  } else positionals.push(...allPositionals);
   const [command, ...args] = positionals;
-  const env = io.env || process.env;
   const hostsOptions = { ...io.hosts, lookup: io.lookup };
   const output = (value, text) => writeOut(parsed.json ? JSON.stringify(value, null, 2) : text);
   if (parsed.version) {
@@ -75,7 +81,7 @@ export async function main(argv = process.argv, io = {}) {
     (!parsed.live && command === 'doctor' && args.length) ||
     (args.length && ['providers', 'models', 'usage', 'hosts', 'serve'].includes(command))
   ) {
-    writeErr('Invalid arguments. Run gezellig help ' + (command || '') + '.');
+    writeErr(`Invalid arguments. Run ${cli} help ${command || ''}.`);
 
     return 1;
   }
@@ -106,7 +112,7 @@ export async function main(argv = process.argv, io = {}) {
   const store =
     io.store ||
     new Storage(directory ? { namespace: 'gezellig', directory, backend } : { namespace: 'gezellig' });
-  const registered =
+  const providers =
     io.providers ??
     defaultProviders({
       env,
@@ -116,9 +122,13 @@ export async function main(argv = process.argv, io = {}) {
       parkTimeoutMs: io.parkTimeoutMs,
       scratchDir: io.scratchDir
     });
+  // With no saved route, only subscription providers can serve this session.
+  const firstUse = shortcut && (await store.get('route')) == null;
+  const registered = firstUse ? providers.filter(item => item.billing === 'subscription') : providers;
   const defaults = [];
   for (const provider of registered) {
     if (
+      firstUse ||
       io.providers ||
       provider.legacy ||
       (provider.acceptsKey && (await store.status?.(provider.name))?.exists)
@@ -133,7 +143,7 @@ export async function main(argv = process.argv, io = {}) {
   const provider = configurable.find(item => item.name === specific);
   if (provider && !enabled.includes(provider) && !parsed.help && command !== 'help') {
     if (!provider.acceptsKey || Array.isArray(await store.get?.('enabled'))) {
-      writeErr(`Run gezellig enable ${provider.name} first.`);
+      writeErr(`Run ${cli} enable ${provider.name} first.`);
 
       return 1;
     }
@@ -155,16 +165,16 @@ export async function main(argv = process.argv, io = {}) {
         description: [`Run gezellig enable ${helpProvider.name} before using it.`, ...help.description]
       };
     }
-    writeOut(renderHelp(stdout, specific, helpCommands));
+    writeOut(renderHelp(stdout, specific, helpCommands, cli));
     if (!specific)
       writeOut(
-        `\nAvailable providers: ${registered.map(item => item.name).join(', ')}\nStart with gezellig setup.`
+        `\nAvailable providers: ${registered.map(item => item.name).join(', ')}\nStart with ${cli} codex, ${cli} claude, ${cli} grok or ${cli} opencode.`
       );
 
     return command || parsed.help ? 0 : 1;
   }
   if (!Object.hasOwn(commands, command)) {
-    writeErr(`Unknown command: ${command}. Run gezellig --help.`);
+    writeErr(`Unknown command: ${command}. Run ${cli} --help.`);
 
     return 1;
   }
@@ -175,7 +185,7 @@ export async function main(argv = process.argv, io = {}) {
           !(args[0] === 'key' || (provider.command && ['budget', 'after-codex'].includes(args[0])))
         : command !== 'ask' || args.length !== 1
     ) {
-      writeErr('Use --stdin with a provider key or gezellig ask <provider/model>.');
+      writeErr(`Use --stdin with a provider key or ${cli} ask <provider/model>.`);
 
       return 1;
     }
@@ -214,7 +224,7 @@ export async function main(argv = process.argv, io = {}) {
     if (provider.login && args[0] === 'login' && args.length === 1) {
       if (!provider.acceptsKey) {
         const code = await provider.login();
-        if (code === 0) writeOut('Run gezellig setup ' + provider.name + ' to check the account.');
+        if (code === 0) writeOut(`Run ${cli} setup ${provider.name} to check the account.`);
 
         return code;
       }
@@ -225,16 +235,16 @@ export async function main(argv = process.argv, io = {}) {
       return 0;
     }
     if (!provider.acceptsKey && !provider.command) {
-      writeErr('Usage: gezellig ' + provider.name + ' login');
+      writeErr(`Usage: ${cli} ${provider.name} login`);
 
       return 1;
     }
 
     const label = providerLabel(provider);
-    const usage = `Usage: gezellig ${provider.name} key or gezellig ${provider.name} key --stdin`;
+    const usage = `Usage: ${cli} ${provider.name} key or ${cli} ${provider.name} key --stdin`;
     if (positionals[1] !== 'key') {
       writeErr(usage);
-      writeOut(renderHelp(stdout, provider.name, commands));
+      writeOut(renderHelp(stdout, provider.name, commands, cli));
 
       return 1;
     }
@@ -258,9 +268,7 @@ export async function main(argv = process.argv, io = {}) {
     const keys = registered.filter(item => item.acceptsKey).map(item => item.name);
     if (args.length !== 1 || !keys.includes(args[0])) {
       writeErr(
-        'Choose one provider with saved settings. Use gezellig forget ' +
-          keys.join(' or gezellig forget ') +
-          '.'
+        `Choose one provider with saved settings. Use ${cli} forget ${keys.join(` or ${cli} forget `)}.`
       );
 
       return 1;
@@ -277,7 +285,7 @@ export async function main(argv = process.argv, io = {}) {
     const unknown = args.find(name => !registered.some(item => item.name === name));
     if (!args.length || unknown) {
       writeErr(
-        `Usage: gezellig ${command} <provider> [provider...]\nChoose from ${registered.map(item => item.name).join(', ')}.`
+        `Usage: ${cli} ${command} <provider> [provider...]\nChoose from ${registered.map(item => item.name).join(', ')}.`
       );
 
       return 1;
@@ -286,9 +294,9 @@ export async function main(argv = process.argv, io = {}) {
     writeOut(`${command === 'enable' ? 'Enabled' : 'Disabled'} ${[...new Set(args)].join(', ')}.`);
     if (command === 'enable') {
       for (const item of registered.filter(item => args.includes(item.name))) {
-        if (item.setup) writeOut(item.setup);
+        if (item.setup) writeOut(item.setup.replaceAll('gezellig ', `${cli} `));
       }
-      writeOut('Run gezellig doctor to check the connection.');
+      writeOut(`Run ${cli} doctor to check the connection.`);
     }
 
     return 0;
@@ -333,7 +341,9 @@ export async function main(argv = process.argv, io = {}) {
       return 0;
     }
     if (command === 'setup' || command === 'route') {
-      return await configureRoute({ command, args, store, defaults, registered, enabled, writeErr, output });
+      return await configureRoute({
+        command, args, store, defaults, registered, enabled, writeErr, output, cli
+      });
     }
     if (command === 'ask') {
       const prompt =
@@ -343,7 +353,7 @@ export async function main(argv = process.argv, io = {}) {
             : await text(io.stdin)
           : args.slice(1).join(' ');
       if (!args[0] || !prompt.trim()) {
-        writeErr('Usage: gezellig ask <provider/model> "prompt" or gezellig ask <provider/model> --stdin');
+        writeErr(`Usage: ${cli} ask <provider/model> "prompt" or ${cli} ask <provider/model> --stdin`);
 
         return 1;
       }
@@ -358,7 +368,7 @@ export async function main(argv = process.argv, io = {}) {
       });
       const body = result.json();
       if (result.statusCode !== 200 || !body.choices?.[0]?.message) {
-        writeErr(body.error?.message || 'No assistant message. Run gezellig doctor.');
+        writeErr(body.error?.message || `No assistant message. Run ${cli} doctor.`);
 
         return 1;
       }
@@ -383,7 +393,7 @@ export async function main(argv = process.argv, io = {}) {
             host.loopback || !host.addresses.length,
             host.loopback
               ? `${HOSTNAME} → ${host.addresses.join(', ')}`
-              : 'Use http://127.0.0.1:' + PORT + '/v1 from gezellig connect.'
+              : `Use http://127.0.0.1:${PORT}/v1 from ${cli} connect.`
           ]
         ];
         const storage = await store.status();
@@ -410,7 +420,7 @@ export async function main(argv = process.argv, io = {}) {
           const detail =
             state.error ||
             (!state.configured
-              ? provider.setup
+              ? provider.setup?.replaceAll('gezellig ', `${cli} `)
               : [
                   `${count} model${count === 1 ? '' : 's'}`,
                   status?.detail,
@@ -424,7 +434,7 @@ export async function main(argv = process.argv, io = {}) {
           lines.push([
             '',
             null,
-            'No providers enabled. Run gezellig providers, then gezellig enable <provider>.'
+            `No providers enabled. Run ${cli} providers, then ${cli} enable <provider>.`
           ]);
         const ok = nodeOk && (host.loopback || !host.addresses.length) && ready > 0;
         const checks = lines.map(([name, ok, detail]) =>
@@ -438,39 +448,75 @@ export async function main(argv = process.argv, io = {}) {
       if (!parsed.json) for (const state of errors) writeErr(`${state.name}: ${state.error}`);
       output(
         { models: catalog, providers: states },
-        catalog.map(entry => entry.id).join('\n') || 'No models. Run gezellig providers and gezellig doctor.'
+        catalog.map(entry => entry.id).join('\n') || `No models. Run ${cli} providers and ${cli} doctor.`
       );
 
       return !catalog.length && errors.length ? 1 : 0;
     }
     if (command === 'run' || command === 'connect') {
       const launching = command === 'run';
-      const client = ['codex', 'claude', 'opencode', ...(launching ? [] : ['openai'])].includes(args[0])
+      const client = Object.hasOwn(clientCommands, args[0]) || (!launching && args[0] === 'openai')
         ? args.shift()
         : undefined;
       if ((launching && !client) || (launching && args.length > 1)) {
-        writeErr('Usage: gezellig run <codex|claude|opencode> [provider/model] [-- client arguments]');
+        writeErr(`Usage: ${cli} run <${Object.keys(clientCommands).join('|')}> [provider/model] [-- client arguments]`);
 
         return 1;
       }
       if (parsed.install && client !== 'codex') {
-        writeErr('Use --install with gezellig connect codex.');
+        writeErr(`Use --install with ${cli} connect codex.`);
 
         return 1;
       }
       if (
         args.length > 1 ||
-        (args[0] && !(splitModel(args[0]) && /^[a-zA-Z0-9._:/@+,=\[\]-]+$/.test(args[0])))
+        (args.length && !(splitModel(args[0]) && /^[a-zA-Z0-9._:/@+,=\[\]-]+$/.test(args[0])))
       ) {
-        writeErr('Use a provider/model ID from gezellig models.');
+        writeErr(`Use a provider/model ID from ${cli} models.`);
 
         return 1;
       }
-      const fixedLaunch = launching && args[0] && args[0] !== AUTO;
-      const report = fixedLaunch ? null : await app.gezellig.usage();
-      const codexReport =
-        (client === 'codex' || !client) && !fixedLaunch ? await app.gezellig.usage(true) : null;
-      let model = args[0] || (launching || report.route.length ? AUTO : undefined);
+      if (args[0] && args[0] !== AUTO) {
+        const name = splitModel(args[0]).name;
+        const account = enabled.find(item => item.name === name);
+        if (!account) {
+          writeErr(
+            `No enabled route for ${args[0]}. Run ${cli} setup or choose a model from ${cli} models.`
+          );
+
+          return 1;
+        }
+        if (client === 'codex' && account.billing === 'platform') {
+          writeErr('Codex cannot use the OpenAI Platform allowance. Choose an available subscription model.');
+
+          return 1;
+        }
+        if (client === 'codex' && !(await supportsClientTools(account).catch(() => false))) {
+          writeErr(`Codex needs a model with tools. Check ${cli} providers.`);
+
+          return 1;
+        }
+      }
+      if (launching) {
+        return await launchSession({
+          app,
+          cli,
+          client,
+          model: args[0],
+          args: forwarded,
+          env,
+          token,
+          enabled,
+          shortcut,
+          firstUse,
+          stdin: io.stdin ?? process.stdin,
+          stderr,
+          writeErr
+        });
+      }
+      const report = await app.gezellig.usage();
+      const codexReport = client === 'codex' || !client ? await app.gezellig.usage(true) : null;
+      let model = args[0] || (report.route.length ? AUTO : undefined);
       if (!model) {
         const account = report.providers.find(
           item =>
@@ -482,78 +528,37 @@ export async function main(argv = process.argv, io = {}) {
         );
         if (account) model = account.name + '/' + account.models[0];
       }
-      const selected = model === AUTO ? report.route : model ? [model] : [];
-      const choices = enabled.filter(item => selected.some(id => splitModel(id)?.name === item.name));
-      if (model && model !== AUTO && !choices.length) {
-        writeErr(
-          'No enabled route for ' + model + '. Run gezellig setup or choose a model from gezellig models.'
-        );
+      if ((client && !model) || (model === AUTO && !report.route.length)) {
+        writeErr(`Run ${cli} setup or pass a provider/model ID from ${cli} models.`);
 
         return 1;
       }
-      if ((client && !model) || (model === AUTO && !selected.length)) {
-        writeErr('Run gezellig setup or pass a provider/model ID from gezellig models.');
-
-        return 1;
-      }
-      const account =
-        model === AUTO
-          ? null
-          : report?.providers.find(item => item.name === splitModel(model)?.name) || choices[0];
-      if (client === 'codex' && account?.billing === 'platform') {
-        writeErr('Codex cannot use the OpenAI Platform allowance. Choose an available subscription model.');
-
-        return 1;
-      }
+      const account = enabled.find(item => item.name === splitModel(model)?.name);
       const next = client === 'codex' ? codexReport?.next.tools : report?.next.text;
-      if (model === AUTO && !next && (launching || (client === 'codex' && !codexReport.route.length))) {
-        writeErr(
-          client === 'codex'
-            ? 'No confirmed subscription model with tools. Run gezellig usage and gezellig doctor.'
-            : 'No verified allowance is available on this route. Run gezellig usage and gezellig doctor.'
-        );
+      if (model === AUTO && !next && client === 'codex' && !codexReport.route.length) {
+        writeErr(`No confirmed subscription model with tools. Run ${cli} usage and ${cli} doctor.`);
 
         return 1;
-      }
-      if (
-        client === 'codex' &&
-        model !== AUTO &&
-        account &&
-        !(account.tools ?? (await supportsClientTools(choices[0]).catch(() => false)))
-      ) {
-        writeErr('Codex needs a model with tools. Check gezellig providers.');
-
-        return 1;
-      }
-      if (launching) {
-        if (stderr.isTTY && !forwarded.includes('--version') && !forwarded.includes('--help')) {
-          const target = model === AUTO ? next : model;
-          const billing = enabled.find(item => item.name === splitModel(target)?.name)?.billing;
-          writeErr('Model: ' + target + ' (' + billing + ')');
-        }
-        const address = await app.listen({ host: '127.0.0.1', port: 0 });
-
-        return await runClient({ client, model, url: address + '/v1', token, args: forwarded, env });
       }
       if (model === AUTO && !next && !parsed.json) {
         writeErr(
-          'No confirmed allowance is available on this route. Run gezellig usage and gezellig doctor.'
+          `No confirmed allowance is available on this route. Run ${cli} usage and ${cli} doctor.`
         );
       }
       const url = gateway;
       model ||= '<provider>/<model-id>';
       const config = snippets(url, model, Boolean(env.GEZELLIG_TOKEN));
       if (parsed.install) {
-        const catalog = model === AUTO ? [AUTO] : (await choices[0].list([])).map(item => item.id);
+        const catalog = model === AUTO ? [AUTO] : (await account.list([])).map(item => item.id);
         if (!catalog.includes(model)) {
-          writeErr('Choose a listed model from gezellig models before installing a profile.');
+          writeErr(`Choose a listed model from ${cli} models before installing a profile.`);
 
           return 1;
         }
         const files = await installCodex(config.codex, model, env);
         output(
           files,
-          `${files.created ? 'Created' : 'Already installed'} ${files.path} and ${files.catalog}.\nStart gezellig serve, then run codex --profile gezellig.`
+          `${files.created ? 'Created' : 'Already installed'} ${files.path} and ${files.catalog}.\nStart ${cli} serve, then run codex --profile gezellig.`
         );
       } else if (client) {
         const target = model === AUTO ? next : model;
@@ -572,8 +577,9 @@ export async function main(argv = process.argv, io = {}) {
             ? ['Codex (~/.codex/gezellig.config.toml)\n' + config.codex]
             : []),
           'Claude Code\n' + config.claude,
+          'Grok Build (~/.grok/config.toml)\n' + config.grok,
           'OpenAI-compatible clients\n' + config.openai,
-          'These snippets are not written into editor configuration. Run gezellig serve first.'
+          `These snippets are not written into editor configuration. Run ${cli} serve first.`
         ].join('\n\n');
         output(
           {
@@ -592,7 +598,7 @@ export async function main(argv = process.argv, io = {}) {
       return 0;
     }
     const report = await app.gezellig.usage();
-    if (command === 'usage') return showUsage(report, output, stdout.isTTY, registered);
+    if (command === 'usage') return showUsage(report, output, stdout.isTTY, registered, cli);
     const inventory = registered.map(function describe(provider) {
       const state = report.providers.find(item => item.name === provider.name);
 
@@ -616,19 +622,21 @@ export async function main(argv = process.argv, io = {}) {
             : item.available === null
               ? 'quota unknown'
               : 'enabled';
-      const detail = item.enabled && !item.configured ? item.error || item.setup : item.billing;
+      const detail = item.enabled && !item.configured
+        ? item.error || item.setup?.replaceAll('gezellig ', `${cli} `)
+        : item.billing;
 
       return `${item.name.padEnd(10)} ${state.padEnd(14)} ${detail || ''}${item.tools ? '' : ' (text only)'}`;
     });
     if (command === 'providers') {
       output(
         inventory,
-        lines.join('\n') + '\n\nUse gezellig enable <provider> or gezellig disable <provider>.'
+        lines.join('\n') + `\n\nUse ${cli} enable <provider> or ${cli} disable <provider>.`
       );
 
       return 0;
     }
-    writeErr('Unknown command: ' + command + '. Run gezellig --help.');
+    writeErr(`Unknown command: ${command}. Run ${cli} --help.`);
 
     return 1;
   } finally {

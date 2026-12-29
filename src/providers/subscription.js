@@ -11,14 +11,18 @@ export function subscription({ name, label, setup, login, inspect, run, supports
   let snapshot;
   let pending;
   let expires = 0;
+  function invalidateStatus() {
+    expires = 0;
+    snapshot = undefined;
+    pending = undefined;
+  }
+
   const turns = agentTurns(async function runTurn(request) {
     try {
       await run(request);
     } finally {
       // Recheck the account after a turn, including a rejected request.
-      expires = 0;
-      snapshot = undefined;
-      pending = undefined;
+      invalidateStatus();
     }
   }, options);
   async function status() {
@@ -55,7 +59,13 @@ export function subscription({ name, label, setup, login, inspect, run, supports
     name,
     label,
     setup,
-    login,
+    async login() {
+      const code = await login();
+      // The launcher checks the same account again immediately after sign-in.
+      invalidateStatus();
+
+      return code;
+    },
     supportsTools,
     billing: 'subscription',
     status,
@@ -64,8 +74,7 @@ export function subscription({ name, label, setup, login, inspect, run, supports
     pendingRun: turns.pendingRun,
     async dispose() {
       lifetime.abort();
-      snapshot = undefined;
-      pending = undefined;
+      invalidateStatus();
       await turns.dispose();
     }
   };

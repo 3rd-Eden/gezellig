@@ -46,6 +46,14 @@ export function parseMessages(body) {
 
 function flatten(message) {
   if (!message || typeof message !== 'object') throw new GatewayError('Invalid message.');
+  // Claude Code also sends reminders after a user message.
+  if (message.role === 'system') {
+    if (Array.isArray(message.content) && message.content.some(block => block?.type !== 'text')) {
+      throw new GatewayError('Only text is supported in system messages.');
+    }
+
+    return [{ role: 'system', content: textOf(message.content) }];
+  }
   if (message.role !== 'user' && message.role !== 'assistant') {
     throw new GatewayError(`Unsupported message role: ${message.role}`);
   }

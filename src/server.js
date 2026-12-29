@@ -282,8 +282,8 @@ export function createServer({
   async function handle(request, reply) {
     const path = request.routeOptions.url;
     const model = parseModel(request.body);
-    const enabled = await active();
     const signal = requestSignal(request, reply, lifetime.signal);
+    const enabled = await active();
     const automatic = model === AUTO;
     const codexClient = isCodexClient(request);
     const legacy = nativePassthrough && !automatic && path !== '/v1/messages';
@@ -368,7 +368,7 @@ export function createServer({
     const candidates = automatic
       ? await Promise.all(choices.map(id => resolveModel(id, enabled)))
       : [resolved];
-    const { events, target, scope, nativeLimit } = await startTurn(
+    const { events, target, scope, billing, resumed } = await startTurn(
       routes,
       candidates,
       parsed,
@@ -376,7 +376,8 @@ export function createServer({
       automatic,
       previous
     );
-    log('selected %s for %s', encodeURI(target), path);
+    const nativeLimit = billing === 'platform';
+    log('selected %s for %s (%s, %s)', encodeURI(target), path, billing, resumed ? 'tool result' : 'new turn');
     reply.header('x-gezellig-model', encodeURI(target));
 
     if (path === '/v1/chat/completions') {
@@ -416,7 +417,7 @@ export function createServer({
   }
 
   app.addHook('preClose', async function cancelRequests() {
-    lifetime.abort();
+    abortRequest(lifetime);
   });
   app.addHook('onClose', async function dispose() {
     responses.clear();
@@ -547,9 +548,12 @@ async function startTurn(routes, candidates, parsed, signal, automatic, previous
         events: replay(first.value, iterator),
         target: name + '/' + upstream,
         scope,
-        nativeLimit: provider.billing === 'platform'
+        billing: provider.billing ?? 'external',
+        resumed: pending.length > 0
       };
     } catch (error) {
+      // The client can leave while a shared account check is still running.
+      if (!dispatched) signal.throwIfAborted();
       if (name === 'codex' && error instanceof GatewayError && error.code === 'codex_usage_limit')
         codexCapped = true;
       if (!automatic || previous?.target || pending.length || signal.aborted || !(error instanceof GatewayError))
@@ -635,11 +639,15 @@ function catalogMatches(catalog, modelId) {
   return matches;
 }
 
+function abortRequest(controller) {
+  controller.abort(new GatewayError('Request aborted.', { status: 499, type: 'api_error' }));
+}
+
 function requestSignal(request, reply, lifetime) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), INFER_TIMEOUT_MS);
   timer.unref();
-  const abort = () => controller.abort();
+  const abort = () => abortRequest(controller);
   request.raw.on('aborted', abort);
   reply.raw.on('close', function disconnected() {
     if (!reply.raw.writableFinished) abort();

@@ -32,8 +32,8 @@ export async function workspace(t, { secrets = [] } = {}) {
   };
 
   /** Run the packaged CLI, leaving stdin open until exit when input is null. */
-  async function run(args, { input = '', code = 0, env: extra = {}, timeout = 15000 } = {}) {
-    const options = { cwd: home, timeout, env: { ...env, ...extra } };
+  async function run(args, { input = '', code = 0, env: extra = {}, timeout = 15000, cwd = home } = {}) {
+    const options = { cwd, timeout, env: { ...env, ...extra } };
     const permission = [];
     if (args.includes('--remove')) {
       permission.push('--permission', `--allow-fs-read=${root}`);

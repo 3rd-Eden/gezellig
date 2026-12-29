@@ -378,7 +378,7 @@ test('closing a listening gateway cancels an active request before waiting for i
   assert.equal(signal.aborted, false);
   const [response] = await Promise.all([request, app.close()]);
   assert.equal(signal.aborted, true);
-  assert.equal(response.ok, false);
+  assert.equal(response.status, 499);
   await response.body?.cancel();
 });
 

@@ -15,7 +15,7 @@ export const standardModels = new Set(['grok-4.7', 'grok-4.6', 'grok-4.5', 'comp
 /** Use the first-party models shared by Grok Build and Cursor personal plans. */
 export function createGrok(options = {}) {
   const env = {
-    ...subscriptionEnvironment(options.env ?? process.env, /^(GROK_(BUILD_API|API|CLI_CHAT_PROXY|CODE_XAI_API|XAI_API|WS_)|XAI_|GITHUB_TOKEN|GH_TOKEN)/),
+    ...subscriptionEnvironment(options.env ?? process.env, /^(GROK_(BUILD_API|API|CLI_CHAT_PROXY|CODE_XAI_API|MODELS_|XAI_API|WS_)|XAI_|GITHUB_TOKEN|GH_TOKEN)/),
     GROK_CLAUDE_MCPS_ENABLED: '0',
     GROK_CURSOR_MCPS_ENABLED: '0',
     GROK_MANAGED_MCPS_ENABLED: '0',
@@ -140,7 +140,9 @@ export function createGrok(options = {}) {
       const { child, lines } = process;
       signal.throwIfAborted();
       const guidance = bridge
-        ? 'Use only tools from the gezellig MCP server. Find them with search_tool and call them with use_tool. Available names: ' +
+        ? 'Use only tools from the gezellig MCP server. Find them with search_tool and call them with use_tool. ' +
+          'They run in the client workspace. Use paths relative to that workspace or an absolute path given by the client. ' +
+          'Never use the working directory of this Grok process as the client directory. Available names: ' +
           tools.map(item => 'gezellig__' + item.name).join(', ') +
           '.\n'
         : '';

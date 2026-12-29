@@ -4,6 +4,7 @@ import { splitModel } from '../server.js';
 
 /** Save an explicit order or discover models for routing by reset time. */
 export async function configureRoute({
+  cli,
   command,
   args,
   store,
@@ -39,9 +40,9 @@ export async function configureRoute({
           ? account.name +
             '  ' +
             (!enabled.some(item => item.name === account.name)
-              ? 'Run gezellig enable ' + account.name + ' first. '
+              ? `Run ${cli} enable ${account.name} first. `
               : '') +
-            account.error
+            account.error.replaceAll('gezellig ', `${cli} `)
           : [account.model, account.available ? 'ready' : 'exhausted', overageWarning(account)]
               .filter(Boolean)
               .join('  ')
@@ -49,8 +50,8 @@ export async function configureRoute({
     );
     if (!verified.length) {
       const message = accounts.length
-        ? 'No verified subscriptions. Sign in, then run gezellig setup <provider>.'
-        : 'No subscriptions selected. Run gezellig setup ' +
+        ? `No verified subscriptions. Sign in, then run ${cli} setup <provider>.`
+        : `No subscriptions selected. Run ${cli} setup ` +
           subscriptions.map(item => item.name).join(' ') +
           '.';
       output({ accounts, error: message }, [...lines, message].join('\n'));
@@ -78,16 +79,16 @@ export async function configureRoute({
       return false;
     });
     order = await readRoute(store, await selection(store, registered, defaults));
-    if (kept) lines.push('Kept your route. Run gezellig route auto to choose models again.');
+    if (kept) lines.push(`Kept your route. Run ${cli} route auto to choose models again.`);
 
     if (order.some(id => verified.some(account => account.available && account.model === id))) {
-      lines.push('Try gezellig ask gezellig/auto "Hello".');
+      lines.push(`Try ${cli} ask gezellig/auto "Hello".`);
       if (
         order.some(id => verified.some(account => account.model === id && account.available && account.tools))
       ) {
-        lines.push('Launch an editor with gezellig run codex, gezellig run claude or gezellig run opencode.');
+        lines.push(`Launch an editor with ${cli} codex, ${cli} claude, ${cli} grok or ${cli} opencode.`);
       }
-    } else lines.push('Run gezellig usage to check your allowances.');
+    } else lines.push(`Run ${cli} usage to check your allowances.`);
   } else {
     if (args.length) {
       order = args.length === 1 && args[0] === 'clear' ? [] : [...new Set(args)];
@@ -97,7 +98,7 @@ export async function configureRoute({
           provider => provider.name === split?.name && provider.billing === 'subscription'
         );
         if (!item || !(await item.status()).models.some(model => model.id === split.upstream)) {
-          writeErr(`Choose an enabled subscription model from gezellig models. Cannot use ${id}.`);
+          writeErr(`Choose an enabled subscription model from ${cli} models. Cannot use ${id}.`);
 
           return 1;
         }
@@ -118,14 +119,14 @@ export async function configureRoute({
           )
           .join(' → ')
     );
-  } else if (!accounts) lines.push('No automatic route. Run gezellig help route.');
+  } else if (!accounts) lines.push(`No automatic route. Run ${cli} help route.`);
   output(accounts ? { accounts, route: order, kept } : order, lines.join('\n'));
 
   return 0;
 }
 
 /** Report the next reset and flag provider-controlled overage charges. */
-export function showUsage(report, output, terminal, registered) {
+export function showUsage(report, output, terminal, registered, cli) {
   const lines = [];
   if (report.route.length) {
     const policy = report.strategy === 'reset' ? 'earliest reset first' : 'fixed order';
@@ -193,15 +194,16 @@ export function showUsage(report, output, terminal, registered) {
     const warning = overageWarning(account);
     if (warning) lines.push('  ' + warning);
   }
-  if (!lines.length) lines.push('No providers enabled. Run gezellig setup.');
+  if (!lines.length) lines.push(`No providers enabled. Run ${cli} setup.`);
   else if (!report.route.length)
-    lines.push('', 'No automatic route. Run gezellig setup or gezellig help route.');
+    lines.push('', `No automatic route. Run ${cli} setup or ${cli} help route.`);
   output(report, lines.join('\n'));
 
   return report.providers.some(item => item.error) ? 1 : 0;
 }
 
-function overageWarning(account) {
+/** Explain provider settings that can permit extra spending. */
+export function overageWarning(account) {
   if (account.overage === 'unlimited')
     return 'Unlimited paid overage is on. Check the provider spending limit.';
 
