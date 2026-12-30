@@ -10,13 +10,13 @@ export const clientCommands = {
       'Pass Codex arguments directly. Use gezellig codex -- --help for Codex help.',
       'To sign in separately, run gezellig enable codex and then gezellig codex login.'
     ],
-    examples: ['gezellig codex', 'gezellig codex resume --last', 'gezellig codex exec "Summarize this project"'],
-    flags: {}
+    examples: ['gezellig codex', 'gezellig codex --desktop', 'gezellig codex resume --last', 'gezellig codex exec "Summarize this project"'],
+    flags: { '--desktop': ['Open Codex on macOS. Optionally add --model provider/model.'] }
   },
   claude: {
     description: ['Launch Claude Code with a private gateway. Pass Claude Code arguments directly.'],
-    examples: ['gezellig claude', 'gezellig claude --continue', 'gezellig claude -p "Summarize this project"'],
-    flags: {}
+    examples: ['gezellig claude', 'gezellig claude --desktop', 'gezellig claude --continue', 'gezellig claude -p "Summarize this project"'],
+    flags: { '--desktop': ['Open Claude Desktop on macOS. Optionally add --model provider/model.'] }
   },
   grok: {
     description: [
@@ -76,8 +76,8 @@ export const baseCommands = {
     }
   },
   models: {
-    description: ['List enabled models as <provider>/<model-id>.'],
-    examples: ['gezellig models'],
+    description: ['Show model IDs, descriptions and published coding scores where available.'],
+    examples: ['gezellig models', 'gezellig models --json'],
     flags: jsonFlag
   },
   usage: {
@@ -112,8 +112,18 @@ export const baseCommands = {
   },
   serve: {
     description: [`Listen on ${PUBLIC_URL}.`],
-    examples: ['gezellig serve'],
+    examples: ['gezellig serve', 'gezellig serve --background'],
     debug: 'gezellig:*',
+    flags: { '--background': ['Start or reuse the private desktop gateway.'] }
+  },
+  status: {
+    description: ['Show the state of the background gateway.'],
+    examples: ['gezellig status'],
+    flags: jsonFlag
+  },
+  stop: {
+    description: ['Stop the background gateway. Leave the desktop apps open.'],
+    examples: ['gezellig stop'],
     flags: {}
   },
   connect: {

@@ -9,11 +9,13 @@ import semver from 'semver';
 import {
   baseCommands, clientCommands, commandTable, providerCommand, providerLabel, renderHelp
 } from './cli/help.js';
+import { background } from './cli/background.js';
 import { launchSession } from './cli/clients.js';
 import pkg from '../package.json' with { type: 'json' };
 import { HOSTNAME, PORT, PUBLIC_URL } from './constants.js';
 import { installCodex, snippets } from './connect.js';
 import { hostnameStatus, hostsBlock, removeHostsBlock } from './hosts.js';
+import { modelDescription } from './model-description.js';
 import { configureRoute, showUsage } from './cli/routing.js';
 import { verifyAccounts } from './cli/live.js';
 import { supportsClientTools } from './providers/interface.js';
@@ -25,6 +27,7 @@ const options = {
   remove: { type: 'boolean', short: 'r' },
   json: { type: 'boolean', short: 'j' },
   stdin: { type: 'boolean' },
+  background: { type: 'boolean' },
   install: { type: 'boolean' },
   live: { type: 'boolean' },
   version: { type: 'boolean', short: 'v' }
@@ -47,10 +50,23 @@ export async function main(argv = process.argv, io = {}) {
     Object.hasOwn(clientCommands, input[0]) &&
     !(['codex', 'grok'].includes(input[0]) && input[1] === 'login') &&
     !(input.length === 2 && ['--help', '-h'].includes(input[1]));
+  const desktop = shortcut && ['codex', 'claude'].includes(input[0]) && input[1] === '--desktop';
   let forwarded = [];
   if (shortcut) {
     forwarded = input.splice(1);
-    if (forwarded[0] === '--') forwarded.shift();
+    if (desktop) {
+      forwarded.shift();
+      if (forwarded.length === 1 && ['--help', '-h'].includes(forwarded[0])) {
+        writeOut(renderHelp(stdout, input[0], clientCommands, cli));
+
+        return 0;
+      }
+      if (forwarded.length && (forwarded.length !== 2 || forwarded[0] !== '--model' || !splitModel(forwarded[1]))) {
+        writeErr(`Usage: ${cli} ${input[0]} --desktop [--model provider/model]`);
+
+        return 1;
+      }
+    } else if (forwarded[0] === '--') forwarded.shift();
     input.unshift('run');
   } else if (input[0] === 'run' && input.includes('--')) {
     forwarded = input.splice(input.indexOf('--')).slice(1);
@@ -74,12 +90,13 @@ export async function main(argv = process.argv, io = {}) {
     return 0;
   }
   if (
+    (parsed.background && command !== 'serve') ||
     (parsed.remove && command !== 'hosts') ||
     (parsed.install && command !== 'connect') ||
     (parsed.json && !baseCommands[command]?.flags?.['--json']) ||
     (parsed.live && command !== 'doctor') ||
     (!parsed.live && command === 'doctor' && args.length) ||
-    (args.length && ['providers', 'models', 'usage', 'hosts', 'serve'].includes(command))
+    (args.length && ['providers', 'models', 'usage', 'hosts', 'serve', 'stop', 'status'].includes(command))
   ) {
     writeErr(`Invalid arguments. Run ${cli} help ${command || ''}.`);
 
@@ -122,9 +139,9 @@ export async function main(argv = process.argv, io = {}) {
       parkTimeoutMs: io.parkTimeoutMs,
       scratchDir: io.scratchDir
     });
-  // With no saved route, only subscription providers can serve this session.
+  // Desktop clients and first-use shortcuts never get a key-based fallback.
   const firstUse = shortcut && (await store.get('route')) == null;
-  const registered = firstUse ? providers.filter(item => item.billing === 'subscription') : providers;
+  const registered = firstUse || desktop ? providers.filter(item => item.billing === 'subscription') : providers;
   const defaults = [];
   for (const provider of registered) {
     if (
@@ -190,6 +207,13 @@ export async function main(argv = process.argv, io = {}) {
       return 1;
     }
     io = { ...io, stdin: io.stdin ?? process.stdin };
+  }
+  if (parsed.background || command === 'status' || command === 'stop') {
+    const state = await background(store, command, env);
+    const message = command === 'stop' ? 'Stopped the background gateway.' : state.url;
+    output(state, state.running ? message : 'No background gateway is running.');
+
+    return 0;
   }
   if (provider) {
     const readInput = async () =>
@@ -265,7 +289,7 @@ export async function main(argv = process.argv, io = {}) {
     return 0;
   }
   if (command === 'forget') {
-    const keys = registered.filter(item => item.acceptsKey).map(item => item.name);
+    const keys = registered.flatMap(item => item.acceptsKey ? [item.name] : []);
     if (args.length !== 1 || !keys.includes(args[0])) {
       writeErr(
         `Choose one provider with saved settings. Use ${cli} forget ${keys.join(` or ${cli} forget `)}.`
@@ -398,9 +422,11 @@ export async function main(argv = process.argv, io = {}) {
         ];
         const storage = await store.status();
         const keys = await Promise.all(
-          enabled
-            .filter(item => item.acceptsKey)
-            .map(async item => ((await store.status(item.name)).exists ? item.name + ' key stored' : ''))
+          enabled.map(async function storedKey(item) {
+            if (!item.acceptsKey) return '';
+
+            return (await store.status(item.name)).exists ? item.name + ' key stored' : '';
+          })
         );
         lines.push([
           'storage',
@@ -446,10 +472,10 @@ export async function main(argv = process.argv, io = {}) {
       }
       const errors = states.filter(state => state.error);
       if (!parsed.json) for (const state of errors) writeErr(`${state.name}: ${state.error}`);
-      output(
-        { models: catalog, providers: states },
-        catalog.map(entry => entry.id).join('\n') || `No models. Run ${cli} providers and ${cli} doctor.`
-      );
+      const lines = catalog.map(entry => entry.id + '\n  ' + modelDescription(entry, '\n  '));
+      const snapshot = catalog.find(entry => entry.benchmarks)?.benchmarks;
+      if (snapshot) lines.push('\nTerminal-Bench results checked ' + snapshot.checked + '. Higher is better.');
+      output({ models: catalog, providers: states }, lines.join('\n') || `No models. Run ${cli} providers and ${cli} doctor.`);
 
       return !catalog.length && errors.length ? 1 : 0;
     }
@@ -500,6 +526,8 @@ export async function main(argv = process.argv, io = {}) {
       if (launching) {
         return await launchSession({
           app,
+          desktop,
+          store,
           cli,
           client,
           model: args[0],
@@ -549,13 +577,13 @@ export async function main(argv = process.argv, io = {}) {
       model ||= '<provider>/<model-id>';
       const config = snippets(url, model, Boolean(env.GEZELLIG_TOKEN));
       if (parsed.install) {
-        const catalog = model === AUTO ? [AUTO] : (await account.list([])).map(item => item.id);
-        if (!catalog.includes(model)) {
+        const entry = model === AUTO ? { id: AUTO } : (await account.list([])).find(item => item.id === model);
+        if (!entry) {
           writeErr(`Choose a listed model from ${cli} models before installing a profile.`);
 
           return 1;
         }
-        const files = await installCodex(config.codex, model, env);
+        const files = await installCodex(config.codex, model, env, entry.description, store);
         output(
           files,
           `${files.created ? 'Created' : 'Already installed'} ${files.path} and ${files.catalog}.\nStart ${cli} serve, then run codex --profile gezellig.`
@@ -567,11 +595,11 @@ export async function main(argv = process.argv, io = {}) {
         output({ url, model, client, target, billing, config: config[client] }, config[client]);
       } else {
         const text = [
-          ...report.providers
-            .filter(item => item.billing === 'platform' && item.afterCodex)
-            .map(
-              item => item.name + ' (' + item.billing + ') after confirmed Codex cap → ' + item.afterCodex
-            ),
+          ...report.providers.flatMap(item =>
+            item.billing === 'platform' && item.afterCodex
+              ? [item.name + ' (' + item.billing + ') after confirmed Codex cap → ' + item.afterCodex]
+              : []
+          ),
           'Public URL\n' + url,
           ...(config.codex && (model === AUTO ? codexReport.next.tools : account?.billing !== 'platform')
             ? ['Codex (~/.codex/gezellig.config.toml)\n' + config.codex]

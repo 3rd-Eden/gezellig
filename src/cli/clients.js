@@ -5,6 +5,7 @@ import { runClient } from '../connect.js';
 import { launch } from '../launch.js';
 import { AUTO, discoverSubscriptions, readRoute } from '../providers/registry.js';
 import { splitModel } from '../server.js';
+import { desktopApp, launchDesktop } from './desktop.js';
 import { overageWarning } from './routing.js';
 
 const packages = {
@@ -16,6 +17,8 @@ const packages = {
 /** Start a private client session without changing the saved route or provider selection. */
 export async function launchSession({
   app,
+  desktop,
+  store,
   cli,
   client,
   model = AUTO,
@@ -29,6 +32,7 @@ export async function launchSession({
   stderr,
   writeErr
 }) {
+  const bundle = desktop && await desktopApp(client, env);
   const interactive = stdin.isTTY && stderr.isTTY && !isCI();
   const streams = { input: stdin, output: stderr };
   const info =
@@ -48,7 +52,7 @@ export async function launchSession({
     for (const route of discover(undefined, { client: { baseURL: '' } }).routes) installed.add(route.command);
   }
   let npmPackage;
-  if (shortcut && packages[client] && !installed.has(client)) {
+  if (!desktop && shortcut && packages[client] && !installed.has(client)) {
     if (!interactive) {
       const name = client === 'grok' ? 'Grok Build (grok)' : client;
       writeErr(`Install ${name} on PATH or run ${cli} ${client} in a terminal to use npx.`);
@@ -73,6 +77,7 @@ export async function launchSession({
 
   let target = model;
   const catalog = [];
+  const descriptions = new Map();
   if (model === AUTO && !(shortcut && info)) {
     if (firstUse && !enabled.length) {
       writeErr(
@@ -126,10 +131,20 @@ export async function launchSession({
 
     for (const account of report.providers) {
       if (account.billing !== 'subscription' || !account.available || !account.tools) continue;
-      for (const id of account.models) catalog.push(account.name + '/' + id);
+      for (const id of account.models) {
+        const full = account.name + '/' + id;
+        catalog.push(full);
+        descriptions.set(full, account.descriptions[id]);
+      }
     }
 
-    if (requested && catalog.includes(requested)) {
+    if (desktop && requested && requested !== AUTO && !catalog.includes(requested)) {
+      writeErr(`No available subscription with tools for ${requested}. Check ${cli} usage and ${cli} models.`);
+
+      return 1;
+    }
+    if (desktop && !firstUse && report.next.tools) catalog.unshift(AUTO);
+    if (requested && requested !== AUTO && catalog.includes(requested)) {
       model = requested;
       target = requested;
     } else if (firstUse) {
@@ -164,16 +179,24 @@ export async function launchSession({
         return 1;
       }
     }
-    if (!requested || requested === model) {
+    if (desktop || !requested || requested === model) {
       const account = report.providers.find(item => item.name === splitModel(target).name);
       const warning = account && overageWarning(account);
       if (warning) writeErr(warning);
     }
   }
 
-  if (!info && (!requested || requested === model) && (stderr.isTTY || firstUse)) {
+  if (desktop || (!info && (!requested || requested === model) && (stderr.isTTY || firstUse))) {
     const billing = enabled.find(item => item.name === splitModel(target).name)?.billing;
     writeErr('Model: ' + target + ' (' + billing + ')');
+  }
+  const models = [...new Set([model, ...catalog])];
+  if (desktop) {
+    await launchDesktop({ client, models, descriptions, bundle, store, env });
+    if (client === 'claude') writeErr('On first launch, select Continue to use the custom gateway.');
+    writeErr(`Check the background gateway with ${cli} status. Stop it with ${cli} stop.`);
+
+    return 0;
   }
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
 
@@ -181,7 +204,9 @@ export async function launchSession({
     client,
     model,
     modelFlag: values.model !== undefined,
-    catalog: [...new Set([model, ...catalog])],
+    catalog: models,
+    descriptions,
+    store,
     url: address + '/v1',
     token,
     args,
