@@ -38,7 +38,17 @@ export function createCopilot(options = {}) {
             (Number.isFinite(item.billing?.multiplier) && item.billing.multiplier >= 0))
         ) return [];
 
-        return [{ id: item.id, name: item.name }];
+        // The SDK exposes a picker category and context limit even when it omits the summary.
+        const category = {
+          lightweight: 'Quick edits and simple tasks',
+          versatile: 'Everyday coding and analysis',
+          powerful: 'Complex coding and reasoning'
+        }[item.modelPickerCategory];
+        const context = item.capabilities?.limits?.max_context_window_tokens;
+        const limits = context > 0 ? context.toLocaleString('en-US') + ' tokens of model context' : '';
+        const description = item.description || [category, limits].filter(Boolean).join(' · ');
+
+        return [{ id: item.id, name: item.name, description }];
       });
       const { remainingPercentage, entitlementRequests, usedRequests } = quota ?? {};
       const known =

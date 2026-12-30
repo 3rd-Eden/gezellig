@@ -35,8 +35,11 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
     { env, cwd },
     signal
   );
-  const send = message => child.stdin.write(JSON.stringify(message) + '\n');
-  const request = (method, params = {}) => send({ id: method, method, params });
+  // Use the method as the request ID. Pass notifications and tool replies through unchanged.
+  function send(message, params = {}) {
+    const frame = typeof message === 'string' ? { id: message, method: message, params } : message;
+    child.stdin.write(JSON.stringify(frame) + '\n');
+  }
   const models = [];
   const deltas = new Set();
   let threadId;
@@ -45,7 +48,7 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
   try {
     signal.throwIfAborted();
     const { definitions, handlers } = codexTools(tools, namespaces, turn);
-    request('initialize', {
+    send('initialize', {
       clientInfo: { name: 'gezellig', version: '1' },
       capabilities: { experimentalApi: true }
     });
@@ -54,11 +57,33 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
       try {
         frame = JSON.parse(line);
       } catch {
-        throw failure(null, 'response');
+        frame = null;
       }
-      if (!frame || typeof frame !== 'object') throw failure(null, 'response');
-      const { id, method, params, result, error } = frame;
-      if (error && id !== 'account/rateLimits/read') throw failure(error, id);
+      const { id, method, params, result, error } = frame ?? {};
+      const invalid = !frame || typeof frame !== 'object';
+      const requestFailed = error && id !== 'account/rateLimits/read';
+      const turnEnded = id == null && method === 'turn/completed' && threadId && params?.threadId === threadId;
+      if (invalid || requestFailed || (turnEnded && params.turn?.status !== 'completed')) {
+        const cause = error ?? params?.turn?.error;
+        const reason = cause?.codexErrorInfo ?? cause?.data?.codexErrorInfo;
+        if (reason === 'usageLimitExceeded') {
+          throw new GatewayError('Codex reached its usage limit. Check gezellig usage.', {
+            status: 429,
+            type: 'rate_limit_error',
+            code: 'codex_usage_limit'
+          });
+        }
+        if (reason === 'unauthorized') {
+          throw new GatewayError(setup, { status: 401, type: 'authentication_error' });
+        }
+        const operation = invalid ? 'response' : turnEnded ? 'turn' : id;
+        throw new GatewayError(`Codex could not complete ${operation}. Check the model and run gezellig doctor.`, {
+          status: 502,
+          type: 'api_error',
+          code: 'codex_failed'
+        });
+      }
+      if (turnEnded) return;
       if (method && id != null) {
         if (method !== 'item/tool/call' || params.threadId !== threadId || !handlers.has(params.tool)) {
           send({ id, error: { code: -32601, message: 'Tool not available.' } });
@@ -83,60 +108,70 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
 
       if (id === 'initialize') {
         send({ method: 'initialized' });
-        request('account/read', { refreshToken: false });
+        send('account/read', { refreshToken: false });
       } else if (id === 'account/read') {
         if (result.account?.type !== 'chatgpt') return signedOut(setup, turn);
         plan = result.account.planType;
-        request('model/list', { modelProvider: 'openai' });
+        send('model/list', { modelProvider: 'openai' });
       } else if (id === 'model/list') {
         for (const item of result.data) {
           if (!item.hidden && item.model)
-            models.push({ id: item.model, name: item.displayName, default: item.isDefault });
+            models.push({ id: item.model, name: item.displayName, description: item.description, default: item.isDefault });
         }
-        if (result.nextCursor) request('model/list', { modelProvider: 'openai', cursor: result.nextCursor });
-        else request('account/rateLimits/read');
+        if (result.nextCursor) send('model/list', { modelProvider: 'openai', cursor: result.nextCursor });
+        else send('account/rateLimits/read');
       } else if (id === 'account/rateLimits/read') {
         const limits = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
-        const windows = [limits?.primary, limits?.secondary]
-          .filter(w => Number.isFinite(w?.usedPercent))
-          .map(w => ({
-            remaining: 100 - w.usedPercent,
-            minutes: w.windowDurationMins,
-            resetsAt: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null
-          }));
+        const windows = [];
+        for (const window of [limits?.primary, limits?.secondary]) {
+          if (!Number.isFinite(window?.usedPercent)) continue;
+          windows.push({
+            remaining: 100 - window.usedPercent,
+            minutes: window.windowDurationMins,
+            resetsAt: window.resetsAt ? new Date(window.resetsAt * 1000).toISOString() : null
+          });
+        }
         const blocked = limits?.spendControlReached || windows.some(w => w.remaining <= 0);
-        // A quota alias is a separate bucket; its normalModelSlug is display
-        // metadata, not permission to spend for that normal model.
         const buckets = Object.entries(result?.rateLimitsByLimitId ?? {});
         if (!buckets.length && result?.rateLimits?.limitId) {
           buckets.push([result.rateLimits.limitId, result.rateLimits]);
         }
-        const aliases = new Set(buckets.filter(([id]) => id !== 'codex').map(([id]) => id));
-        const capped = result?.ordinaryUsageAllowed === false ? buckets.filter(([, bucket]) =>
-          bucket.spendControlReached === false &&
-          (bucket.rateLimitReachedType == null || bucket.rateLimitReachedType === 'rate_limit_reached') &&
-          [bucket.primary, bucket.secondary].some(window =>
-            window?.usedPercent >= 100 && Number.isFinite(window.resetsAt) && window.resetsAt * 1000 > Date.now()
-          )
-        ) : [];
-        const cappedModels = models.filter(item => capped.some(([id]) =>
-          id === 'codex' ? !aliases.has(item.id) : id === item.id
-        )).map(item => item.id);
-        const capResets = capped.flatMap(([, bucket]) => [bucket.primary, bucket.secondary])
-          .filter(window => window?.usedPercent >= 100 && window.resetsAt * 1000 > Date.now())
-          .map(window => window.resetsAt * 1000);
+
+        // A quota alias has its own bucket even when the main Codex quota is exhausted.
+        const aliases = new Set();
+        const capped = new Set();
+        const now = Date.now();
+        let cappedUntil = null;
+        for (const [id, bucket] of buckets) {
+          if (id !== 'codex') aliases.add(id);
+          if (result?.ordinaryUsageAllowed !== false || bucket.spendControlReached !== false) continue;
+          if (bucket.rateLimitReachedType != null && bucket.rateLimitReachedType !== 'rate_limit_reached') continue;
+          for (const window of [bucket.primary, bucket.secondary]) {
+            const exhausted = window?.usedPercent >= 100;
+            if (!exhausted || !Number.isFinite(window.resetsAt)) continue;
+            const reset = window.resetsAt * 1000;
+            if (reset <= now) continue;
+            capped.add(id);
+            if (cappedUntil === null || reset < cappedUntil) cappedUntil = reset;
+          }
+        }
+        const cappedModels = [];
+        for (const { id } of models) {
+          const bucket = aliases.has(id) ? id : 'codex';
+          if (capped.has(bucket)) cappedModels.push(id);
+        }
         const account = {
           configured: true,
           detail: 'ChatGPT ' + plan,
           models,
           windows,
           cappedModels,
-          cappedUntil: capResets.length ? Math.min(...capResets) : null,
+          cappedUntil,
           available: blocked ? false : (result?.ordinaryUsageAllowed ?? null)
         };
         if (!turn) return account;
         checkAllowance('Codex', account, model);
-        request('thread/start', {
+        send('thread/start', {
           cwd,
           model,
           modelProvider: 'openai',
@@ -162,7 +197,7 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
           throw new GatewayError('Codex did not confirm an isolated, standard-speed turn.', { status: 503 });
         }
         threadId = result.thread.id;
-        request('turn/start', { threadId, input: [{ type: 'text', text: prompt }], serviceTier: null });
+        send('turn/start', { threadId, input: [{ type: 'text', text: prompt }], serviceTier: null });
       } else if (threadId && params?.threadId === threadId) {
         if (method === 'item/agentMessage/delta') {
           deltas.add(params.itemId);
@@ -175,10 +210,6 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
           turn.write(params.item.text);
         } else if (method === 'thread/tokenUsage/updated') {
           turn.tokens(params.tokenUsage?.last);
-        } else if (method === 'turn/completed') {
-          if (params.turn.status !== 'completed') throw failure(params.turn.error, 'turn');
-
-          return;
         }
       }
     }
@@ -196,24 +227,4 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
   } finally {
     await close();
   }
-}
-
-function failure(error, operation) {
-  const reason = error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
-  if (reason === 'usageLimitExceeded') {
-    return new GatewayError('Codex reached its usage limit. Check gezellig usage.', {
-      status: 429,
-      type: 'rate_limit_error',
-      code: 'codex_usage_limit'
-    });
-  }
-  if (reason === 'unauthorized') {
-    return new GatewayError(setup, { status: 401, type: 'authentication_error' });
-  }
-
-  return new GatewayError(`Codex could not complete ${operation}. Check the model and run gezellig doctor.`, {
-    status: 502,
-    type: 'api_error',
-    code: 'codex_failed'
-  });
 }

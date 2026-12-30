@@ -45,7 +45,8 @@ export function createCursor({
         id: `cursor/${model.id}`,
         object: 'model',
         owned_by: 'cursor',
-        display_name: model.displayName || model.id
+        display_name: model.displayName || model.id,
+        description: model.description
       });
     }
 

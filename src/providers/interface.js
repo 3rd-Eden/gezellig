@@ -13,7 +13,8 @@ export function accountCatalog(name, status) {
           id: name + '/' + model.id,
           object: 'model',
           owned_by: name,
-          display_name: model.name || model.id
+          display_name: model.name || model.id,
+          description: model.description
         });
       }
 
@@ -58,21 +59,21 @@ export async function providerStates(registered) {
 /** Combine independent catalogs in registry order. */
 export async function configuredCatalog(router, registered) {
   const states = await providerStates(registered);
-  const catalogs = await Promise.all(states.map(async function list(state) {
+  const catalogs = await Promise.allSettled(states.map(async function list(state) {
     if (!state.configured) return [];
-    try {
-      const { value, error } = await router.exec('models', state.name, []);
-      if (error) throw error;
+    const { value, error } = await router.exec('models', state.name, []);
+    if (error) throw error;
 
-      return value.filter(entry => entry?.id?.startsWith(state.name + '/'));
-    } catch (error) {
-      state.error = detail(error);
-
-      return [];
-    }
+    return value.filter(entry => entry?.id?.startsWith(state.name + '/'));
   }));
+  const catalog = catalogs.flatMap(function collect(result, index) {
+    if (result.status === 'fulfilled') return result.value;
+    states[index].error = detail(result.reason);
 
-  return { catalog: catalogs.flat(), states };
+    return [];
+  });
+
+  return { catalog, states };
 }
 
 function detail(error) {
@@ -88,18 +89,33 @@ export async function supportsClientTools(provider) {
 
 /** Report remaining allowances without including account identifiers. */
 export async function usage(providers) {
-  return Promise.all(providers.map(async function inspect(provider) {
-    const entry = { name: provider.name, billing: provider.billing ?? 'external', tools: provider.supportsTools !== false && typeof provider.supportsTools !== 'function' };
-    try {
-      if (!provider.status) return { ...entry, configured: Boolean(await provider.configured()) };
-      const { configured, available, windows, detail, overage, models, cappedModels, cappedUntil, credit, afterCodex } = await provider.status();
+  const checks = await Promise.allSettled(providers.map(async function inspect(provider) {
+    if (!provider.status) return { configured: Boolean(await provider.configured()) };
+    const { configured, available, windows, detail, overage, models, cappedModels, cappedUntil, credit, afterCodex } =
+      await provider.status();
 
-      return { ...entry, tools: await supportsClientTools(provider), configured, available, windows, detail, overage,
-        models: models.map(item => item.id), cappedModels: cappedUntil && cappedUntil <= Date.now() ? [] : cappedModels, credit, afterCodex };
-    } catch (error) {
-      return { ...entry, configured: false, error: detail(error) };
-    }
+    return {
+      tools: await supportsClientTools(provider),
+      configured, available, windows, detail, overage,
+      descriptions: Object.fromEntries(models.flatMap(item =>
+        typeof item.description === 'string' ? [[item.id, item.description]] : [])),
+      models: models.map(item => item.id),
+      cappedModels: cappedUntil && cappedUntil <= Date.now() ? [] : cappedModels,
+      credit, afterCodex
+    };
   }));
+
+  return checks.map(function report(check, index) {
+    const { name, billing, supportsTools } = providers[index];
+    const entry = {
+      name,
+      billing: billing ?? 'external',
+      tools: supportsTools !== false && typeof supportsTools !== 'function'
+    };
+    if (check.status === 'rejected') return { ...entry, configured: false, error: detail(check.reason) };
+
+    return { ...entry, ...check.value };
+  });
 }
 
 /** Report missing account settings without exposing credential data. */
