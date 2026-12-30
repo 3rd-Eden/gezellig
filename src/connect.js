@@ -117,7 +117,12 @@ export async function codexCatalog(catalog, env, descriptions, board) {
     slug: model,
     display_name: model,
     description: modelDescription(
-      modelDetails(model, descriptions?.get(model) || bundled.find(item => 'codex/' + item.slug === model)?.description, board)
+      modelDetails(
+        model,
+        descriptions.get(model)?.description || bundled.find(item => 'codex/' + item.slug === model)?.description,
+        board,
+        descriptions.get(model)?.account
+      )
     ),
     visibility: 'list',
     supported_in_api: true,
@@ -139,7 +144,7 @@ export async function installCodex(profile, model, env, description, store) {
   const path = join(home, 'gezellig.config.toml');
   const catalog = join(home, 'gezellig.models.json');
   const board = await benchmarks([model], store, env);
-  const metadata = await codexCatalog([model], env, new Map([[model, description]]), board);
+  const metadata = await codexCatalog([model], env, new Map([[model, { description }]]), board);
   const settings = 'model_catalog_json = ' + JSON.stringify(catalog) + '\n' + profile + '\n';
   const conflict = 'Kept existing Codex files. Check ' + path + ' and ' + catalog + ' or use gezellig run codex.';
   await mkdir(home, { recursive: true, mode: 0o700 });

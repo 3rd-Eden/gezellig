@@ -56,8 +56,23 @@ const routes = new Map([
   ['retail', 'Text chat through a retail relay. No tool calls.']
 ]);
 
-/** Describe a route and attach published scores only for exact model IDs from known catalogs. */
-export function modelDetails(id, supplied, board) {
+/** Name a usage period. Copilot reports monthly requests without a duration. */
+export function windowLabel(minutes, provider) {
+  if (minutes === 10080) return 'weekly';
+  if (Number.isFinite(minutes) && minutes > 0) return minutes / 60 + 'h';
+
+  return provider === 'copilot' ? 'monthly' : '';
+}
+
+/** Keep a small positive balance distinct from an exhausted allowance. */
+export function percentLeft(remaining) {
+  const percent = remaining > 0 && remaining < 0.01 ? '<0.01' : Number(remaining.toFixed(2));
+
+  return percent + '% left';
+}
+
+/** Describe a model with its current allowance and any matching published score. */
+export function modelDetails(id, supplied, board, account) {
   if (id === 'gezellig/auto')
     return { description: 'Use the first model on your saved route with allowance left.' };
   const provider = id.slice(0, id.indexOf('/'));
@@ -72,8 +87,30 @@ export function modelDetails(id, supplied, board) {
     typeof supplied === 'string' ? stripVTControlCharacters(supplied).replace(/\s+/gu, ' ').trim() : '';
   const summary = known && provider !== 'openai' && summaries.get(model);
   const useSummary = !line || line === id || id === 'codex/gpt-6.3-astra';
-  const description =
+  const text =
     (useSummary ? summary : line) || routes.get(provider) || 'Routes requests to ' + provider + '.';
+  const { billing, modelWindows } = account ?? {};
+  const balances = [];
+  if (billing === 'platform') {
+    const { remainingUsd, limitUsd } = account.credit ?? {};
+    if (
+      Number.isFinite(limitUsd) && limitUsd > 0 &&
+      Number.isFinite(remainingUsd) && remainingUsd >= 0 && remainingUsd <= limitUsd
+    ) {
+      balances.push(percentLeft(100 * (remainingUsd / limitUsd)) + ' (local estimate)');
+    }
+  } else if (billing === 'subscription') {
+    const windows = modelWindows && Object.hasOwn(modelWindows, model) ? modelWindows[model] : account.windows;
+    for (const { remaining, minutes } of windows ?? []) {
+      if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;
+      const period = windowLabel(minutes, provider);
+      balances.push(percentLeft(remaining) + (period ? ' (' + period + ')' : ''));
+    }
+  }
+  if (!balances.length && (billing === 'subscription' || billing === 'platform'))
+    balances.push('Budget unknown');
+  const description = balances.length ? balances.join(' · ') + ' · ' + text : text;
+
   const row = known && Object.hasOwn(board.models, model) && board.models[model];
   if (!row) return { description, benchmarks: undefined };
 

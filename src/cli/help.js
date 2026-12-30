@@ -76,7 +76,7 @@ export const baseCommands = {
     }
   },
   models: {
-    description: ['Show model IDs, descriptions and published coding scores where available.'],
+    description: ['Show model IDs, descriptions, remaining budgets and published coding scores where available.'],
     examples: ['gezellig models', 'gezellig models --json'],
     flags: jsonFlag
   },

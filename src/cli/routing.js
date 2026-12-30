@@ -1,3 +1,4 @@
+import { percentLeft, windowLabel } from '../model-description.js';
 import { providerLabel } from './help.js';
 import { AUTO, changeSelection, discoverSubscriptions, readRoute, selection } from '../providers/registry.js';
 import { splitModel } from '../server.js';
@@ -169,10 +170,8 @@ export function showUsage(report, output, terminal, registered, cli) {
     if (account.afterCodex)
       lines.push('  After confirmed Codex cap → ' + account.afterCodex + ' (Platform API billing)');
     for (const window of account.windows ?? []) {
-      const label =
-        window.minutes === 10080 ? 'weekly' : window.minutes ? window.minutes / 60 + 'h' : 'monthly';
-      const percent =
-        window.remaining > 0 && window.remaining < 0.01 ? '<0.01' : Number(window.remaining.toFixed(2));
+      const label = windowLabel(window.minutes, account.name);
+      const balance = percentLeft(window.remaining);
       const filled = Math.max(0, Math.min(12, Math.round((12 * window.remaining) / 100)));
       const bar = terminal ? '█'.repeat(filled) + '░'.repeat(12 - filled) + '  ' : '';
       let reset = window.resetsAt;
@@ -186,7 +185,7 @@ export function showUsage(report, output, terminal, registered, cli) {
         });
       }
       lines.push(
-        '  ' + label.padEnd(8) + bar + (percent + '% left').padEnd(12) + (reset ? ' resets ' + reset : '')
+        '  ' + label.padEnd(8) + bar + balance.padEnd(12) + (reset ? ' resets ' + reset : '')
       );
     }
     if (account.available === null)

@@ -29,7 +29,9 @@ function convert(name, changeCase, { reset, remaining = 100, supportsTools = tru
         configured: true,
         available: account.available ?? account.remaining > 0,
         cappedModels: account.cappedModels,
-        windows: [{ remaining: account.remaining, resetsAt: account.reset }],
+        windows: account.windows ?? [{ remaining: account.remaining, resetsAt: account.reset }],
+        modelWindows: account.modelWindows,
+        credit: account.credit,
         models: [{ id: 'text' }]
       };
     },
@@ -81,7 +83,7 @@ function events(reply) {
     .map(line => JSON.parse(line.slice(6)));
 }
 
-test('the automatic route consumes the earliest reset first and skips a depleted provider', async t => {
+test('the automatic route consumes the earliest reset first and skips a depleted provider', async function depletion(t) {
   const upper = convert('upper', text => text.toUpperCase(), {
     reset: new Date(Date.now() + 3600000).toISOString()
   });
@@ -98,10 +100,18 @@ test('the automatic route consumes the earliest reset first and skips a depleted
     list.json().data.map(item => item.id),
     [model, 'upper/text', 'lower/text']
   );
+  const [automatic, full, limited] = list.json().data;
+  assert.doesNotMatch(automatic.description, /% left/);
+  assert.match(full.description, /100% left/);
+  assert.ok(limited.description.startsWith(words.length + '% left'));
   const first = await post({ model, messages });
   assert.equal(first.headers['x-gezellig-model'], 'lower/text');
   assert.equal(first.json().choices[0].message.content, 'gezellig met z’n allen');
-  const usage = await app.inject({ url: '/v1/usage', headers });
+  const [usage, updated] = await Promise.all([
+    app.inject({ url: '/v1/usage', headers }),
+    app.inject({ url: '/v1/models', headers })
+  ]);
+  assert.match(updated.json().data[2].description, /^0% left/);
   assert.deepEqual(usage.json().route, ['upper/text', 'lower/text']);
   assert.deepEqual(usage.json().next, { text: 'upper/text', tools: 'upper/text' });
   assert.equal(usage.json().providers[1].available, false);
@@ -112,6 +122,27 @@ test('the automatic route consumes the earliest reset first and skips a depleted
   const empty = await post({ model, messages });
   assert.equal(empty.statusCode, 429);
   assert.equal(empty.json().error.code, 'quota_exhausted');
+});
+
+test('model descriptions distinguish reset periods, unknown allowances and local estimates', async function budgets(t) {
+  const fast = convert('fast', text => text);
+  const limited = convert('limited', text => text);
+  const platform = convert('openai', text => text);
+  fast.account.modelWindows = {
+    text: [
+      { minutes: 300, remaining: 75.125 },
+      { minutes: 10080, remaining: 0.001 }
+    ]
+  };
+  limited.account.windows = [];
+  platform.billing = 'platform';
+  platform.account.credit = { limitUsd: 8, remainingUsd: 3, heldUsd: 1, source: 'local-estimate' };
+  const { app } = gateway(t, { providers: [fast, limited, platform] });
+
+  const [shared, unknown, local] = await app.gezellig.catalog();
+  assert.equal(shared.description, '75.13% left (5h) · <0.01% left (weekly) · Routes requests to fast.');
+  assert.equal(unknown.description, 'Budget unknown · Routes requests to limited.');
+  assert.match(local.description, /^37\.5% left \(local estimate\) .*Platform API budget\. Charges can apply\./);
 });
 
 test('a fixed route skips text-only models for tools and pins an outstanding tool result', async t => {

@@ -50,9 +50,15 @@ Use the same sequence with `grok` or `copilot`. Complete sign-in in the provider
 - `npx gezellig enable codex grok` makes both providers available. `npx gezellig disable grok` hides its commands and models and stops new requests to it. The saved settings remain.
 - `npx gezellig forget cursor` or `npx gezellig forget litellm` deletes the selected provider’s saved gateway settings, including its key and any proxy URL and helper path. This does not revoke a key, change environment variables or sign you out of a provider.
 - `npx gezellig setup codex grok` checks just those two accounts and adds verified models to an existing automatic route. After an explicit provider selection, plain `setup` checks only enabled subscriptions. It preserves a manual route, including a cleared route.
-- `npx gezellig models` lists complete model IDs. Each ID has a short description. Copy the full ID, including any slashes in the upstream name. For scripts, use `npx gezellig models --json` and read `models[].id` and `models[].description`. A model can be listed while its account is exhausted.
+- `npx gezellig models` lists complete model IDs and short descriptions. Copy the full ID, including any slashes in the upstream name. For scripts, use `npx gezellig models --json` and read `models[].id` and `models[].description`. A model can be listed while its account is exhausted.
 - `npx gezellig doctor` checks the runtime, hostname, storage and model catalogs. This sends no inference prompts. A configured enterprise helper can run during model discovery.
 - `npx gezellig doctor --live` spends some allowance to test each available subscription. Add names such as `npx gezellig doctor --live grok codex` to choose accounts. A tool check gives the model a random word through a local tool and checks its reply. A text check asks for the word directly. The command skips unverified or exhausted accounts and excludes keys and relays. It succeeds if at least one check passes and none fail.
+
+### Check the remaining budget
+
+Model descriptions in `npx gezellig models`, `GET /v1/models` and the Codex and Claude pickers show the latest percentage for each period. For example, `82% left (5h) · 40% left (weekly)` means both limits apply. Models can share the same budget.
+
+If a subscription has no reported percentage, the description says `Budget unknown`. OpenAI Platform shows a local estimate. Gezellig omits the percentage for `gezellig/auto`, providers without usage reports and the static catalog from `connect codex --install`.
 
 ### Compare coding scores
 
@@ -116,7 +122,7 @@ npx gezellig claude --desktop
 
 Gezellig prints the starting subscription model and returns control to the terminal. The desktop gateway only uses subscriptions. It ignores API keys and Platform fallback. Each app keeps its own tools and approval settings.
 
-Open the model picker to see each available model and a short description. The picker lists subscription models that support tools. Choose a `provider/model` to use that model, or `gezellig/auto` to follow your saved route. Without a saved route, Gezellig starts with one verified model. To refresh the list after you enable or disable a provider, quit the app and run the same command again.
+Open the model picker to see each available model and a short description. The picker lists subscription models that support tools. Choose a `provider/model` to use that model, or `gezellig/auto` to follow your saved route. Without a saved route, Gezellig starts with one verified model. To refresh the [budget percentages](#check-the-remaining-budget) or the list of providers, quit the app and run the same command again.
 
 - **Codex** opens your current project. To set the default model for a separate profile, use an available ID, for example `npx gezellig codex --desktop --model codex/gpt-6.3-astra`.
 - **Claude Desktop** uses [third-party inference](https://claude.com/docs/third-party/claude-desktop/gateway). Select **Continue** on the custom gateway screen. Check the gateway and model in the app before sending a prompt. The picker shows the original provider and model. Gezellig translates Claude's gateway aliases back to those IDs. For example, if you have the Codex model above, try `npx gezellig claude --desktop --model codex/gpt-6.3-astra`. Managed settings can restrict gateway use.

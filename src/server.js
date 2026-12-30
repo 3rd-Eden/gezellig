@@ -243,16 +243,22 @@ export function createServer({
 
   async function catalogReport(codexClient = false) {
     const enabled = (await active()).filter(item => !codexClient || item.billing !== 'platform');
-    const report = await configuredCatalog(routes, enabled);
-    const order = await readRoute(store, enabled, route);
+    const [report, order, accounts] = await Promise.all([
+      configuredCatalog(routes, enabled),
+      readRoute(store, enabled, route),
+      usage(enabled.filter(provider => provider.status))
+    ]);
     if (order.some(id => report.catalog.some(item => item.id === id))) {
       report.catalog.unshift({ id: AUTO, display_name: 'Gezellig automatic route', owned_by: 'gezellig' });
     }
 
     const board = await benchmarks(report.catalog.map(entry => entry.id), store, env);
-    report.catalog = report.catalog.map(entry => ({
-      ...entry, ...modelDetails(entry.id, entry.description, board)
-    }));
+    report.catalog = report.catalog.map(function describe(entry) {
+      const { name } = splitModel(entry.id);
+      const account = accounts.find(item => item.name === name);
+
+      return { ...entry, ...modelDetails(entry.id, entry.description, board, account) };
+    });
 
     return report;
   }

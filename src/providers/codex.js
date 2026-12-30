@@ -122,28 +122,18 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
         else send('account/rateLimits/read');
       } else if (id === 'account/rateLimits/read') {
         const limits = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
-        const windows = [];
-        for (const window of [limits?.primary, limits?.secondary]) {
-          if (!Number.isFinite(window?.usedPercent)) continue;
-          windows.push({
-            remaining: 100 - window.usedPercent,
-            minutes: window.windowDurationMins,
-            resetsAt: window.resetsAt ? new Date(window.resetsAt * 1000).toISOString() : null
-          });
-        }
-        const blocked = limits?.spendControlReached || windows.some(w => w.remaining <= 0);
         const buckets = Object.entries(result?.rateLimitsByLimitId ?? {});
         if (!buckets.length && result?.rateLimits?.limitId) {
           buckets.push([result.rateLimits.limitId, result.rateLimits]);
         }
 
         // A quota alias has its own bucket even when the main Codex quota is exhausted.
-        const aliases = new Set();
+        const quotas = new Map([['codex', limits]]);
         const capped = new Set();
         const now = Date.now();
         let cappedUntil = null;
         for (const [id, bucket] of buckets) {
-          if (id !== 'codex') aliases.add(id);
+          if (id !== 'codex' && models.some(model => model.id === id)) quotas.set(id, bucket);
           if (result?.ordinaryUsageAllowed !== false || bucket.spendControlReached !== false) continue;
           if (bucket.rateLimitReachedType != null && bucket.rateLimitReachedType !== 'rate_limit_reached') continue;
           for (const window of [bucket.primary, bucket.secondary]) {
@@ -157,14 +147,30 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
         }
         const cappedModels = [];
         for (const { id } of models) {
-          const bucket = aliases.has(id) ? id : 'codex';
+          const bucket = quotas.has(id) ? id : 'codex';
           if (capped.has(bucket)) cappedModels.push(id);
         }
+
+        const periods = Object.create(null);
+        for (const [id, quota] of quotas) {
+          periods[id] = [];
+          for (const window of [quota?.primary, quota?.secondary]) {
+            if (!Number.isFinite(window?.usedPercent)) continue;
+            periods[id].push({
+              remaining: 100 - window.usedPercent,
+              minutes: window.windowDurationMins,
+              resetsAt: window.resetsAt ? new Date(window.resetsAt * 1000).toISOString() : null
+            });
+          }
+        }
+        const { codex: windows, ...modelWindows } = periods;
+        const blocked = limits?.spendControlReached || windows.some(w => w.remaining <= 0);
         const account = {
           configured: true,
           detail: 'ChatGPT ' + plan,
           models,
           windows,
+          modelWindows: quotas.size > 1 ? modelWindows : undefined,
           cappedModels,
           cappedUntil,
           available: blocked ? false : (result?.ordinaryUsageAllowed ?? null)

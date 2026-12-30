@@ -121,11 +121,15 @@ export async function launchDesktop({ client, models, descriptions, bundle, stor
         throw new Error('The Claude gateway or model changed. Check the Gezellig profile in ' + library);
       }
       // An explicit inferenceModels list disables discovery and drops the picker subtitles.
-      const choices = models.map(name => ({
-        id: claudeModelId(name),
-        display_name: name,
-        description: modelDescription(modelDetails(name, descriptions.get(name), board))
-      }));
+      const choices = models.map(function choice(name) {
+        const { description, account } = descriptions.get(name) ?? {};
+
+        return {
+          id: claudeModelId(name),
+          display_name: name,
+          description: modelDescription(modelDetails(name, description, board, account))
+        };
+      });
       await store.set('claude-desktop:' + id, choices);
       delete saved.inferenceModels;
       saved.inferenceCustomHeaders = { ...saved.inferenceCustomHeaders, 'x-gezellig-profile': id };

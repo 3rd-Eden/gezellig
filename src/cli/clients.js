@@ -3,6 +3,7 @@ import { confirm, isCancel, isCI, select } from '@clack/prompts';
 import { discover } from 'discover-ai';
 import { runClient } from '../connect.js';
 import { launch } from '../launch.js';
+import { usage } from '../providers/interface.js';
 import { AUTO, discoverSubscriptions, readRoute } from '../providers/registry.js';
 import { splitModel } from '../server.js';
 import { desktopApp, launchDesktop } from './desktop.js';
@@ -134,7 +135,7 @@ export async function launchSession({
       for (const id of account.models) {
         const full = account.name + '/' + id;
         catalog.push(full);
-        descriptions.set(full, account.descriptions[id]);
+        descriptions.set(full, { description: account.descriptions[id], account });
       }
     }
 
@@ -183,6 +184,13 @@ export async function launchSession({
       const account = report.providers.find(item => item.name === splitModel(target).name);
       const warning = account && overageWarning(account);
       if (warning) writeErr(warning);
+    }
+  } else if (client === 'codex' && model !== AUTO && !info) {
+    const { name, upstream } = splitModel(model);
+    const provider = enabled.find(item => item.name === name);
+    if (provider?.billing === 'subscription') {
+      const [account] = await usage([provider]);
+      descriptions.set(model, { description: account.descriptions?.[upstream], account });
     }
   }
 

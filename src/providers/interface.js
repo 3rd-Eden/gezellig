@@ -91,12 +91,12 @@ export async function supportsClientTools(provider) {
 export async function usage(providers) {
   const checks = await Promise.allSettled(providers.map(async function inspect(provider) {
     if (!provider.status) return { configured: Boolean(await provider.configured()) };
-    const { configured, available, windows, detail, overage, models, cappedModels, cappedUntil, credit, afterCodex } =
+    const { configured, available, windows, modelWindows, detail, overage, models, cappedModels, cappedUntil, credit, afterCodex } =
       await provider.status();
 
     return {
       tools: await supportsClientTools(provider),
-      configured, available, windows, detail, overage,
+      configured, available, windows, modelWindows, detail, overage,
       descriptions: Object.fromEntries(models.flatMap(item =>
         typeof item.description === 'string' ? [[item.id, item.description]] : [])),
       models: models.map(item => item.id),
