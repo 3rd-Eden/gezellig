@@ -107,7 +107,7 @@ Gezellig gives each open Grok window a separate folder under `$GROK_HOME/gezelli
 
 ## Open a desktop app on macOS
 
-The desktop commands below are for the next release after 2.0.0. Install the current signed [Codex app](https://developers.openai.com/codex/app/) or [Claude Desktop](https://claude.com/download). Check paid overage at your provider before launch. Claude Desktop can send a test request to check the gateway. Put `--desktop` immediately after the client name.
+The desktop commands require Gezellig 2.1.0 or later. Install the current signed [Codex app](https://developers.openai.com/codex/app/) or [Claude Desktop](https://claude.com/download). Check paid overage at your provider before launch. Claude Desktop can send a test request to check the gateway. Put `--desktop` immediately after the client name.
 
 ```sh
 npx gezellig codex --desktop

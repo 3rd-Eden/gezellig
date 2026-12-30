@@ -22,7 +22,9 @@ For Claude Code, Grok Build or OpenCode, run `npx gezellig claude`, `npx gezelli
 
 The command chooses the client. Your [saved route](USAGE.md#choose-the-route) chooses the subscription. Without a saved route, Gezellig selects one verified subscription with tools, preferring the next reset. It prints the model and keeps that choice for the session unless you change it. For example, you can use Grok inside Codex.
 
-**Desktop apps on macOS (next release).** Add `--desktop` to open the installed [Codex or Claude app](USAGE.md#open-a-desktop-app-on-macos). Both apps share a private gateway and keep separate histories. Pick a subscription model by name, even a Codex model inside Claude Desktop. Choose `gezellig/auto` to use your saved route.
+**Desktop apps on macOS (2.1.0 or later).** Add `--desktop` to open the installed [Codex or Claude app](USAGE.md#open-a-desktop-app-on-macos). Both apps share a private gateway and keep separate histories. Pick a subscription model by name, even a Codex model inside Claude Desktop. Choose `gezellig/auto` to use your saved route.
+
+Run `npx gezellig models` to compare descriptions and [Terminal-Bench scores](USAGE.md#compare-coding-scores). Set `GEZELLIG_BENCHMARKS=offline` to use saved results without checking the public leaderboard.
 
 ## Resume a session
 
