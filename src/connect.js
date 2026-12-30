@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { launch, subscriptionEnvironment } from './launch.js';
+import { benchmarks, modelDescription, modelDetails } from './model-description.js';
 import { codexCli } from './providers/codex.js';
 
 const exec = promisify(execFile);
@@ -100,20 +101,24 @@ export function snippets(url, model, authenticated, catalog) {
   };
 }
 
-async function codexCatalog(catalog, env) {
+/** Build a Responses model catalog for the CLI or desktop app. */
+export async function codexCatalog(catalog, env, descriptions, board) {
   const { stdout } = await exec(process.execPath, [codexCli(), 'debug', 'models', '--bundled'], {
     env: subscriptionEnvironment(env),
     timeout: 10000,
     maxBuffer: 8 * 1024 * 1024
   });
   // Select a Responses client that exposes ordinary function tools.
-  const template = JSON.parse(stdout).models.find(item => !item.tool_mode && !item.use_responses_lite);
+  const bundled = JSON.parse(stdout).models;
+  const template = bundled.find(item => !item.tool_mode && !item.use_responses_lite);
   if (!template) throw new Error('The Codex catalog has no compatible Responses client.');
   const models = catalog.map(model => ({
     ...template,
     slug: model,
     display_name: model,
-    description: 'Local Gezellig gateway',
+    description: modelDescription(
+      modelDetails(model, descriptions?.get(model) || bundled.find(item => 'codex/' + item.slug === model)?.description, board)
+    ),
     visibility: 'list',
     supported_in_api: true,
     input_modalities: ['text'],
@@ -129,38 +134,37 @@ async function codexCatalog(catalog, env) {
 }
 
 /** Install a named profile without replacing existing Codex settings. */
-export async function installCodex(profile, model, env) {
+export async function installCodex(profile, model, env, description, store) {
   const home = env.CODEX_HOME || join(homedir(), '.codex');
   const path = join(home, 'gezellig.config.toml');
   const catalog = join(home, 'gezellig.models.json');
-  const metadata = await codexCatalog([model], env);
+  const board = await benchmarks([model], store, env);
+  const metadata = await codexCatalog([model], env, new Map([[model, description]]), board);
   const settings = 'model_catalog_json = ' + JSON.stringify(catalog) + '\n' + profile + '\n';
+  const conflict = 'Kept existing Codex files. Check ' + path + ' and ' + catalog + ' or use gezellig run codex.';
   await mkdir(home, { recursive: true, mode: 0o700 });
   try {
     await writeFile(catalog, metadata, create);
-    try {
-      await writeFile(path, settings, create);
-    } catch (error) {
-      await unlink(catalog);
-      throw error;
-    }
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     const existing = await Promise.all([path, catalog].map(file => readFile(file, 'utf8').catch(() => null)));
-    if (existing[0] !== settings || existing[1] !== metadata) {
-      throw new Error(
-        'Kept existing Codex files. Check ' + path + ' and ' + catalog + ' or use gezellig run codex.'
-      );
-    }
+    if (existing[0] !== settings || existing[1] !== metadata) throw new Error(conflict);
 
     return { path, catalog, created: false };
+  }
+  try {
+    await writeFile(path, settings, create);
+  } catch (error) {
+    await unlink(catalog);
+    if (error.code === 'EEXIST') throw new Error(conflict);
+    throw error;
   }
 
   return { path, catalog, created: true };
 }
 
 /** Start a client with session-only settings. Pass its exit code back to the shell. */
-export async function runClient({ client, model, modelFlag, catalog, url, token, args, env, npmPackage }) {
+export async function runClient({ client, model, modelFlag, catalog, descriptions, store, url, token, args, env, npmPackage }) {
   const environment = { ...env, GEZELLIG_TOKEN: token };
   for (const name of Object.keys(environment)) {
     if (/^(OPENAI_|CURSOR_|LITELLM_|CODEX_API_|ANTHROPIC_API_KEY)/.test(name)) delete environment[name];
@@ -172,7 +176,8 @@ export async function runClient({ client, model, modelFlag, catalog, url, token,
     if (client === 'codex') {
       directory = await mkdtemp(join(tmpdir(), 'gezellig-client-'));
       const path = join(directory, 'models.json');
-      await writeFile(path, await codexCatalog(catalog, env), create);
+      const board = await benchmarks(catalog, store, env);
+      await writeFile(path, await codexCatalog(catalog, env, descriptions, board), create);
       // The app server reads the model from config and ignores the TUI's --model option.
       const server = args.includes('app-server');
       const settings = [

@@ -8,7 +8,7 @@ Use the AI subscriptions you already have from the editor or agent you choose. G
 
 ## Start a coding session
 
-Once [npm](https://www.npmjs.com/package/gezellig) lists Gezellig 2.0.0 or later, run this command in your project. Version `0.0.0` has no CLI.
+Run this command in your project with [Gezellig 2.0.0 or later](https://www.npmjs.com/package/gezellig).
 
 ```sh
 npx gezellig codex
@@ -22,9 +22,13 @@ For Claude Code, Grok Build or OpenCode, run `npx gezellig claude`, `npx gezelli
 
 The command chooses the client. Your [saved route](USAGE.md#choose-the-route) chooses the subscription. Without a saved route, Gezellig selects one verified subscription with tools, preferring the next reset. It prints the model and keeps that choice for the session unless you change it. For example, you can use Grok inside Codex.
 
+**Desktop apps on macOS (2.1.0 or later).** Add `--desktop` to open the installed [Codex or Claude app](USAGE.md#open-a-desktop-app-on-macos). Both apps share a private gateway and keep separate histories. Pick a subscription model by name, even a Codex model inside Claude Desktop. Choose `gezellig/auto` to use your saved route.
+
+Run `npx gezellig models` to compare descriptions and [Terminal-Bench scores](USAGE.md#compare-coding-scores). Set `GEZELLIG_BENCHMARKS=offline` to use saved results without checking the public leaderboard.
+
 ## Resume a session
 
-When you quit, Gezellig stops the private gateway. Each client keeps its own conversation history. Return to the same project folder and resume with the same client. Gezellig starts a new gateway for you.
+When you quit a terminal client, Gezellig stops its private gateway. Each client keeps its own conversation history. Return to the same project folder and resume with the same client. Gezellig starts a new gateway for you.
 
 [Check your route](USAGE.md#choose-the-route) before you resume. The client can send earlier messages to the selected provider.
 

@@ -1,0 +1,165 @@
+{
+  "checked": "2026-12-30",
+  "models": {
+    "claude-opus-5.6": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 70.3
+    },
+    "claude-sonnet-5.6": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 69.39
+    },
+    "gpt-6.3-astra": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 68.18
+    },
+    "claude-opus-5.5": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 65.76
+    },
+    "claude-fable-5.2": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 65.76
+    },
+    "gemini-4-carbon": {
+      "agent": "Antigravity CLI",
+      "effort": "high",
+      "accuracy": 64.55
+    },
+    "claude-sonnet-5.5": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 63.94
+    },
+    "gpt-6.2-astra": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 62.12
+    },
+    "gpt-6.2-sol": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 61.52
+    },
+    "gemini-4-neon": {
+      "agent": "Antigravity CLI",
+      "effort": "xhigh",
+      "accuracy": 61.21
+    },
+    "gpt-6.1-sol": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 60.91
+    },
+    "gemini-helium": {
+      "agent": "Antigravity CLI",
+      "effort": "xhigh",
+      "accuracy": 60.61
+    },
+    "gpt-6-astra": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 60.3
+    },
+    "claude-fable-5.1": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 57.27
+    },
+    "gemini-4-hydrogen": {
+      "agent": "Antigravity CLI",
+      "effort": "high",
+      "accuracy": 56.36
+    },
+    "gemini-4-argon": {
+      "agent": "Antigravity CLI",
+      "effort": "high",
+      "accuracy": 55.45
+    },
+    "claude-opus-5": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 52.12
+    },
+    "gpt-6.1-terra": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 53.33
+    },
+    "gpt-6-sol": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 50.3
+    },
+    "claude-fable-5": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 44.85
+    },
+    "claude-haiku-5.5": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 40
+    },
+    "grok-4.7": {
+      "agent": "Grok Build",
+      "effort": "xhigh",
+      "accuracy": 38.79
+    },
+    "gpt-5.6-sol": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 38.48
+    },
+    "claude-opus-4.8": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 23.64
+    },
+    "gpt-5.6-terra": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 21.52
+    },
+    "grok-4.6": {
+      "agent": "Grok Build",
+      "effort": "high",
+      "accuracy": 19.7
+    },
+    "gpt-5.6-luna": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 17.58
+    },
+    "gpt-6-luna": {
+      "agent": "Codex",
+      "effort": "max",
+      "accuracy": 15.15
+    },
+    "grok-4.5": {
+      "agent": "Grok Build",
+      "effort": "high",
+      "accuracy": 12.42
+    },
+    "claude-sonnet-5": {
+      "agent": "Claude Code",
+      "effort": "max",
+      "accuracy": 12.12
+    },
+    "gemini-3.1-pro": {
+      "agent": "Antigravity CLI",
+      "effort": "high",
+      "accuracy": 2.73
+    },
+    "gpt-5.4-mini": {
+      "agent": "Codex",
+      "effort": "xhigh",
+      "accuracy": 1.82
+    }
+  }
+}

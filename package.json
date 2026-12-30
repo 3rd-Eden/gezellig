@@ -59,6 +59,7 @@
   },
   "scripts": {
     "start": "node src/bin.js serve",
+    "benchmarks:refresh": "node checks/refresh-benchmarks.mjs",
     "changeset": "changeset",
     "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
     "preview:build": "node docs/build.mjs",

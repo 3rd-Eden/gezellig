@@ -11,6 +11,10 @@ npm test
 
 The suite uses local fixtures and loopback connections. It needs no provider sign-in or paid requests.
 
+## Refresh the offline benchmark data
+
+Run `npm run benchmarks:refresh` to rebuild `src/terminal-bench.json` from the [public Terminal-Bench 4.1 leaderboard](https://www.tbench.ai/?efforts=all&version=4.1). Check the model names, tested agents and reasoning efforts in the diff. The command needs network access and sends no prompts. The installed CLI checks for updates independently.
+
 ## Release a change
 
 Run `npm run changeset` for a change that affects users. Choose **patch** for a fix, **minor** for a compatible feature or **major** for a breaking change. Describe the effect and any upgrade steps. Commit the new file in `.changeset/` with your change. Run `npm run changeset -- status --verbose` to see the proposed version.

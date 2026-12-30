@@ -1,31 +1,30 @@
 import { createServer as createHttpServer } from 'node:http';
-import { Readable } from 'node:stream';
 import diagnostics from 'diagnostics';
 import Fastify from 'fastify';
 import shrubbery from 'shrubbery';
 import pkg from '../package.json' with { type: 'json' };
 import { restartCodex as defaultRestartCodex } from './codex.js';
-import { HOSTNAME, INFER_TIMEOUT_MS, PORT, PUBLIC_URL, RESPONSE_LIMIT } from './constants.js';
+import { HOSTNAME, PORT, PUBLIC_URL, RESPONSE_LIMIT } from './constants.js';
 import { decompressRequest } from './decompress.js';
 import { anthropicErrorType, GatewayError } from './errors.js';
+import { benchmarks, modelDescription, modelDetails } from './model-description.js';
 import { CODEX_AUTH_PATH, proxyNative, readCodexAuth } from './passthrough.js';
 import {
   configuredCatalog,
   providerNotConfigured,
   providerStates,
   registerProvider,
-  supportsClientTools,
   usage
 } from './providers/interface.js';
-import { PlatformPreflightError } from './providers/openai.js';
 import { AUTO, defaultProviders, readRoute, selection } from './providers/registry.js';
-import { checkAllowance } from './providers/subscription.js';
+import { startTurn, unknownModel } from './providers/turn.js';
 import { chatChunks, chatCompletion, limitAssistantText, parseChat } from './wire/chat.js';
 import { collectEvents } from './wire/events.js';
 import { messageChunks, messageObject, parseMessages } from './wire/messages.js';
 import { parseModel } from './wire/model.js';
 import { parseResponses, responseChunks, responseObject } from './wire/responses.js';
-import { id, sse } from './wire/text.js';
+import { id } from './wire/text.js';
+import { abortRequest, requestSignal, sendStream, sendUpstream } from './wire/transport.js';
 
 const log = diagnostics('gezellig:server');
 
@@ -98,13 +97,14 @@ export function createServer({
 } = {}) {
   const registered =
     providers ?? defaultProviders({ sdk, store, env, parkTimeoutMs, scratchDir, fetch: fetchImpl });
-  const initial = defaults ?? registered.filter(item => providers || !item.status).map(item => item.name);
+  const initial = defaults ?? [];
   const active = () => selection(store, registered, initial);
   const routes = shrubbery({ models: new Map(), infer: new Map() });
   const names = new Set();
   for (const provider of registered) {
     if (names.has(provider.name)) throw new Error('Duplicate provider: ' + provider.name);
     names.add(provider.name);
+    if (defaults == null && (providers || !provider.status)) initial.push(provider.name);
     registerProvider(routes, provider);
   }
 
@@ -139,18 +139,24 @@ export function createServer({
       }
       cached = { key, catalog, expires: Date.now() + 15000 };
     }
-    const matches = catalogMatches(cached.catalog, model);
-    if (matches.length !== 1) return null;
-    const match = matches[0];
+    const suffix = `/${model}`;
+    let match;
+    for (const entry of cached.catalog) {
+      const candidate = splitModel(entry?.id);
+      if (!candidate || candidate.name === 'openai' || !entry.id.endsWith(suffix)) continue;
+      if (match) return null;
+      match = candidate;
+    }
+    if (!match) return null;
 
     return { ...match, provider: enabled.find(item => item.name === match.name) };
   }
 
-  app.addHook('onRequest', async function authorize(request, reply) {
+  app.addHook('onRequest', async function authorize(request) {
     const { host, origin, authorization } = request.headers;
     const port = String(app.server.address()?.port ?? PORT);
     if (!acceptedHost(host) && !(allowLoopbackAddress && acceptedHost(host, '127.0.0.1', port))) {
-      return rejectHost(reply, request.url);
+      throw new GatewayError(`Host must be ${HOSTNAME}.`, { status: 421, code: 'invalid_host' });
     }
     if (origin && origin !== 'http://' + host) {
       throw new GatewayError('Cross-origin requests are disabled.', { status: 403, code: 'invalid_origin' });
@@ -243,6 +249,11 @@ export function createServer({
       report.catalog.unshift({ id: AUTO, display_name: 'Gezellig automatic route', owned_by: 'gezellig' });
     }
 
+    const board = await benchmarks(report.catalog.map(entry => entry.id), store, env);
+    report.catalog = report.catalog.map(entry => ({
+      ...entry, ...modelDetails(entry.id, entry.description, board)
+    }));
+
     return report;
   }
 
@@ -256,7 +267,9 @@ export function createServer({
         object: 'model',
         created: 0,
         owned_by: entry.owned_by || splitModel(entry.id)?.name || 'provider',
-        display_name: entry.display_name || entry.id
+        display_name: entry.display_name || entry.id,
+        description: modelDescription(entry),
+        benchmarks: entry.benchmarks
       })),
       providers: states
     };
@@ -403,9 +416,26 @@ export function createServer({
       nativeLimit,
       maxOutputTokens: nativeLimit && parsed.maxOutputTokens !== 0 ? null : parsed.maxOutputTokens,
       onComplete(body, collected) {
-        if (request.body.store !== false && responseLimit > 0) {
-          remember(responses, responseLimit, body, parsed.messages, collected, target, scope);
-        }
+        if (request.body.store === false || !(responseLimit > 0)) return;
+
+        responses.set(body.id, {
+          public: body,
+          target,
+          scope,
+          messages: [
+            ...parsed.messages,
+            {
+              role: 'assistant',
+              content: collected.text,
+              toolCalls: collected.toolCalls.map(call => ({
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments
+              }))
+            }
+          ]
+        });
+        while (responses.size > responseLimit) responses.delete(responses.keys().next().value);
       }
     };
     if (parsed.stream) return sendStream(reply, responseChunks(events, context), path);
@@ -434,13 +464,6 @@ export function createServer({
   return app;
 }
 
-function unknownModel(model) {
-  return new GatewayError(`Unknown model: ${model}. Run gezellig models and use a provider/model ID.`, {
-    status: 404,
-    code: 'model_not_found'
-  });
-}
-
 // Do not silently drop part of an editor request. A forwarding provider
 // receives the original input and implements its own content types.
 function checkContent(parts) {
@@ -465,127 +488,6 @@ function checkContent(parts) {
     }
     if (part?.content) checkContent(part.content);
     if (part?.output) checkContent(part.output);
-  }
-}
-
-// Commit to a provider on its first event. A retry after that point can
-// duplicate a tool call or send part of a conversation to the wrong account.
-async function startTurn(routes, candidates, parsed, signal, automatic, previous) {
-  const input = {
-    messages: parsed.messages,
-    tools: parsed.tools,
-    namespaces: parsed.namespaces,
-    customTools: parsed.customTools,
-    toolChoice: parsed.toolChoice,
-    maxOutputTokens: parsed.maxOutputTokens
-  };
-  if (parsed.tool_choice) {
-    input.toolChoice =
-      typeof parsed.tool_choice === 'string'
-        ? { mode: parsed.tool_choice }
-        : { mode: 'function', name: parsed.tool_choice.function.name };
-  }
-  if (parsed.max_tokens || parsed.max_completion_tokens) {
-    input.maxOutputTokens = Math.min(parsed.max_tokens ?? Infinity, parsed.max_completion_tokens ?? Infinity);
-  }
-  const names = new Set();
-  for (const tool of input.tools) {
-    if (typeof tool.name !== 'string' || /[\s\u0000-\u001f]/u.test(tool.name) || names.has(tool.name)) {
-      throw new GatewayError('Use a unique tool name without spaces or control characters.', {
-        code: 'invalid_tool'
-      });
-    }
-    names.add(tool.name);
-  }
-  const pending = candidates.filter(({ provider, upstream }) =>
-    provider.pendingRun?.({ ...input, model: upstream })
-  );
-  if (pending.length > 1 || (automatic && !pending.length && parsed.messages.at(-1)?.role === 'tool')) {
-    throw new GatewayError('No matching tool call for this route. Start a new turn.', {
-      status: 400,
-      code: 'tool_session_missing'
-    });
-  }
-  if (pending.length) candidates = pending;
-  let failure;
-  let codexCapped = false;
-  for (const { provider, name, upstream } of candidates) {
-    signal.throwIfAborted();
-    if (automatic && provider.billing === 'platform' && !previous?.target && !pending.length && !codexCapped)
-      continue;
-    let dispatched = false;
-    try {
-      if (!pending.length) {
-        if (
-          input.tools.length &&
-          input.toolChoice?.mode !== 'none' &&
-          !(await supportsClientTools(provider))
-        ) {
-          throw new GatewayError(`${name} accepts text only. Choose a tool-capable model.`, {
-            code: 'tools_unsupported'
-          });
-        }
-        if (provider.status && automatic && provider.billing !== 'platform')
-          checkAllowance(name, await provider.status(), upstream);
-        else if (!provider.status && !(await provider.configured())) throw providerNotConfigured(name);
-      }
-      signal.throwIfAborted();
-      dispatched = true;
-      const scope = previous?.scope ?? {};
-      const { value, error } = await routes.exec(
-        'infer',
-        name,
-        { ...input, model: upstream, automatic },
-        { signal, scope }
-      );
-      if (error) throw error;
-      const iterator = value?.[Symbol.asyncIterator]?.();
-      const first = await iterator?.next();
-      if (!first || first.done)
-        throw new GatewayError('Provider returned no stream.', { status: 502, type: 'api_error' });
-
-      return {
-        events: replay(first.value, iterator),
-        target: name + '/' + upstream,
-        scope,
-        billing: provider.billing ?? 'external',
-        resumed: pending.length > 0
-      };
-    } catch (error) {
-      // The client can leave while a shared account check is still running.
-      if (!dispatched) signal.throwIfAborted();
-      if (name === 'codex' && error instanceof GatewayError && error.code === 'codex_usage_limit')
-        codexCapped = true;
-      if (!automatic || previous?.target || pending.length || signal.aborted || !(error instanceof GatewayError))
-        throw error;
-
-      const localRefusal = provider.billing === 'platform' && error instanceof PlatformPreflightError;
-      const retryable = [
-        'provider_not_configured',
-        'quota_exhausted',
-        'quota_unknown',
-        'model_not_found',
-        'tools_unsupported',
-        'codex_usage_limit'
-      ];
-      if (!localRefusal && !retryable.includes(error.code) && (dispatched || error.statusCode !== 503))
-        throw error;
-      if (!failure || failure.code === 'tools_unsupported' || error.statusCode === 429) failure = error;
-    }
-  }
-  throw failure ?? unknownModel(parsed.model);
-}
-
-async function* replay(first, iterator) {
-  try {
-    yield first;
-    for (;;) {
-      const next = await iterator.next();
-      if (next.done) return;
-      yield next.value;
-    }
-  } finally {
-    await iterator.return?.();
   }
 }
 
@@ -624,104 +526,4 @@ export async function listen(app) {
   log('listening on 127.0.0.1 and ::1 port %d', PORT);
 
   return app;
-}
-
-function catalogMatches(catalog, modelId) {
-  const matches = [];
-  const suffix = `/${modelId}`;
-  for (const entry of catalog) {
-    const id = entry && typeof entry.id === 'string' ? entry.id : '';
-    const split = splitModel(id);
-    if (!split || split.name === 'openai') continue;
-    if (split.upstream === modelId || id.endsWith(suffix)) matches.push(split);
-  }
-
-  return matches;
-}
-
-function abortRequest(controller) {
-  controller.abort(new GatewayError('Request aborted.', { status: 499, type: 'api_error' }));
-}
-
-function requestSignal(request, reply, lifetime) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), INFER_TIMEOUT_MS);
-  timer.unref();
-  const abort = () => abortRequest(controller);
-  request.raw.on('aborted', abort);
-  reply.raw.on('close', function disconnected() {
-    if (!reply.raw.writableFinished) abort();
-  });
-  const clear = () => clearTimeout(timer);
-  controller.signal.addEventListener('abort', clear, { once: true });
-  reply.raw.on('finish', clear);
-
-  return AbortSignal.any([controller.signal, lifetime]);
-}
-
-function rejectHost(reply, url) {
-  const message = `Host must be ${HOSTNAME}.`;
-  if (url.startsWith('/v1/messages')) {
-    return reply.code(421).send({
-      type: 'error',
-      error: { type: 'invalid_request_error', message }
-    });
-  }
-
-  return reply.code(421).send({
-    error: { message, type: 'invalid_request_error', code: 'invalid_host' }
-  });
-}
-
-async function* streamEvents(chunks, path) {
-  try {
-    yield* chunks;
-  } catch (error) {
-    const message = error instanceof GatewayError ? error.message : 'Provider stream failed.';
-    const detail = { message, type: 'api_error', code: error.code ?? null };
-    if (path === '/v1/chat/completions') yield sse(null, { error: detail });
-    else if (path === '/v1/messages') yield sse('error', { type: 'error', error: detail });
-    else yield sse('error', { type: 'error', message, code: detail.code ?? 'server_error', param: null });
-  }
-}
-
-function sendStream(reply, chunks, path) {
-  reply.header('content-type', 'text/event-stream; charset=utf-8');
-  reply.header('cache-control', 'no-cache');
-  reply.header('connection', 'keep-alive');
-
-  return reply.send(Readable.from(streamEvents(chunks, path)));
-}
-
-function remember(responses, limit, body, messages, collected, target, scope) {
-  responses.set(body.id, {
-    public: body,
-    target,
-    scope,
-    messages: [
-      ...messages,
-      {
-        role: 'assistant',
-        content: collected.text,
-        toolCalls: collected.toolCalls.map(call => ({
-          id: call.id,
-          name: call.name,
-          arguments: call.arguments
-        }))
-      }
-    ]
-  });
-  while (responses.size > limit) responses.delete(responses.keys().next().value);
-}
-
-function sendUpstream(reply, upstream) {
-  reply.code(upstream.status);
-  if (upstream.stream) {
-    reply.header('content-type', 'text/event-stream');
-
-    return reply.send(Readable.fromWeb(upstream.body));
-  }
-  if (upstream.contentType) reply.header('content-type', upstream.contentType);
-
-  return reply.send(upstream.body);
 }

@@ -27,6 +27,7 @@ export async function workspace(t, { secrets = [] } = {}) {
     TMPDIR: home,
     PATH: home,
     CODEX_HOME: join(home, '.codex'),
+    GEZELLIG_BENCHMARKS: 'offline',
     GEZELLIG_STORAGE_BACKEND: 'file',
     GEZELLIG_STORAGE_DIR: directory
   };

@@ -50,9 +50,17 @@ Use the same sequence with `grok` or `copilot`. Complete sign-in in the provider
 - `npx gezellig enable codex grok` makes both providers available. `npx gezellig disable grok` hides its commands and models and stops new requests to it. The saved settings remain.
 - `npx gezellig forget cursor` or `npx gezellig forget litellm` deletes the selected provider’s saved gateway settings, including its key and any proxy URL and helper path. This does not revoke a key, change environment variables or sign you out of a provider.
 - `npx gezellig setup codex grok` checks just those two accounts and adds verified models to an existing automatic route. After an explicit provider selection, plain `setup` checks only enabled subscriptions. It preserves a manual route, including a cleared route.
-- `npx gezellig models` lists complete model IDs. Copy the full ID, including any slashes in the upstream name. A model can be listed while its account is exhausted.
+- `npx gezellig models` lists complete model IDs. Each ID has a short description. Copy the full ID, including any slashes in the upstream name. For scripts, use `npx gezellig models --json` and read `models[].id` and `models[].description`. A model can be listed while its account is exhausted.
 - `npx gezellig doctor` checks the runtime, hostname, storage and model catalogs. This sends no inference prompts. A configured enterprise helper can run during model discovery.
 - `npx gezellig doctor --live` spends some allowance to test each available subscription. Add names such as `npx gezellig doctor --live grok codex` to choose accounts. A tool check gives the model a random word through a local tool and checks its reply. A text check asks for the word directly. The command skips unverified or exhausted accounts and excludes keys and relays. It succeeds if at least one check passes and none fail.
+
+### Compare coding scores
+
+`npx gezellig models` and the desktop pickers show [Terminal-Bench 4.1](https://www.tbench.ai/?efforts=all&version=4.1) results for matching model versions. The percentage shows how often the tested agent completed a terminal task. Higher is better. Each score names the agent and its highest tested reasoning effort. Your client can use different tools and settings. Scores do not change your route.
+
+When you load a supported catalog, Gezellig checks the [public Harbor leaderboard](https://docs.harborframework.com/harbor-hub/leaderboards) once per day per profile. It requests the whole board without sending model IDs, account details, prompts or keys. New models get scores when a matching result appears. Reopen desktop apps through Gezellig to refresh their pickers.
+
+If the check fails, Gezellig keeps the last complete results or uses the copy in the package. It can try again after an hour. Set `GEZELLIG_BENCHMARKS=offline` to prevent leaderboard requests. Use `npx gezellig models --json` to read the source URL, date checked, agent, effort and percentage in `models[].benchmarks`. Models without a matching result omit this field.
 
 ## Choose the route
 
@@ -96,6 +104,34 @@ Run one command in the project you want the client to use. Each launcher starts 
 Gezellig gives each open Grok window a separate folder under `$GROK_HOME/gezellig`. It links each folder to the same history, applies managed policies and removes the gateway’s [model settings](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md) on exit. Your personal `config.toml` and login stay separate. To use your personal settings too, see `npx gezellig connect grok` below.
 
 **Grok as a subscription.** Use `npx gezellig enable grok` and `npx gezellig grok login` to sign in. For tools, Gezellig points the provider at its existing sign-in file. A private MCP server exposes only the client tools for the current turn. With managed settings, an external login command or a configuration overlay, Grok can be limited to text. Check the Tools line in `npx gezellig usage`.
+
+## Open a desktop app on macOS
+
+The desktop commands require Gezellig 2.1.0 or later. Install the current signed [Codex app](https://developers.openai.com/codex/app/) or [Claude Desktop](https://claude.com/download). Check paid overage at your provider before launch. Claude Desktop can send a test request to check the gateway. Put `--desktop` immediately after the client name.
+
+```sh
+npx gezellig codex --desktop
+npx gezellig claude --desktop
+```
+
+Gezellig prints the starting subscription model and returns control to the terminal. The desktop gateway only uses subscriptions. It ignores API keys and Platform fallback. Each app keeps its own tools and approval settings.
+
+Open the model picker to see each available model and a short description. The picker lists subscription models that support tools. Choose a `provider/model` to use that model, or `gezellig/auto` to follow your saved route. Without a saved route, Gezellig starts with one verified model. To refresh the list after you enable or disable a provider, quit the app and run the same command again.
+
+- **Codex** opens your current project. To set the default model for a separate profile, use an available ID, for example `npx gezellig codex --desktop --model codex/gpt-6.3-astra`.
+- **Claude Desktop** uses [third-party inference](https://claude.com/docs/third-party/claude-desktop/gateway). Select **Continue** on the custom gateway screen. Check the gateway and model in the app before sending a prompt. The picker shows the original provider and model. Gezellig translates Claude's gateway aliases back to those IDs. For example, if you have the Codex model above, try `npx gezellig claude --desktop --model codex/gpt-6.3-astra`. Managed settings can restrict gateway use.
+
+To resume a conversation, use the same launch command, including `--model` if you supplied it. Open the conversation in the app's history. Switching models in the picker keeps you in the same profile.
+
+Gezellig checks `/Applications` and `~/Applications`. For another location, set `GEZELLIG_CODEX_APP` or `GEZELLIG_CLAUDE_APP` to the full path of the signed `.app` bundle. Each app and model selection has its own persistent profile under `desktop` in the Gezellig storage directory. The profile keeps its own history. Your usual app settings stay separate. The apps receive a local gateway token. Keep the profile directory private.
+
+Both apps share a background gateway on `127.0.0.1` for the same Gezellig settings directory. The first launch chooses a free port. The gateway stops after 30 minutes without an active request. Set `GEZELLIG_IDLE_MS` in milliseconds before startup to change this interval. After an idle shutdown, run the launcher again or restart the gateway on its saved port. Stopping it interrupts active requests and clears the in-memory response history. The apps stay open.
+
+| Command | Result |
+| --- | --- |
+| `npx gezellig status` | Show the background gateway address or report that it is stopped. Use `--json` for scripts. |
+| `npx gezellig stop` | Stop only this background gateway. |
+| `npx gezellig serve --background` | Start or reuse the private desktop gateway. Use plain `serve` for other editors. |
 
 ## Connect an existing editor
 

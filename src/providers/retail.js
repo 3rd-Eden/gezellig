@@ -25,7 +25,8 @@ export function createRetail({
         id: `retail/${bot.model}`,
         object: 'model',
         owned_by: bot.owned,
-        display_name: bot.name
+        display_name: bot.name,
+        description: bot.name + ' text chat through a relay. No tool calls.'
       });
     }
 
@@ -43,13 +44,92 @@ export function createRetail({
       });
     }
 
-    return relayInfer({
-      bot,
-      env,
-      fetch: fetchImpl,
-      messages: request?.messages,
-      signal: meta?.signal
-    });
+    const baseUrl = resolveBaseUrl(bot, env);
+    if (!baseUrl) {
+      const found = bot.surfaces?.length
+        ? ` Public surfaces found: ${bot.surfaces.join(', ')}.`
+        : '';
+      const note = bot.note ? ` ${bot.note}` : '';
+      throw new GatewayError(
+        `${bot.name} needs ${bot.env} pointing at an authorized OpenAI-compatible /v1 endpoint before it can run.${found}${note}`,
+        { status: 503, type: 'api_error', code: 'provider_not_configured' }
+      );
+    }
+
+    const list = Array.isArray(request?.messages) ? request.messages : [];
+    const messages = [];
+    for (const message of list) {
+      if (!message || typeof message !== 'object') continue;
+      const role = message.role;
+      if (role !== 'system' && role !== 'user' && role !== 'assistant') continue;
+      let content = typeof message.content === 'string' ? message.content : '';
+      if (Array.isArray(message.content)) {
+        const parts = [];
+        for (const block of message.content) {
+          if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+        }
+        content = parts.join('\n');
+      }
+      if (content) messages.push({ role, content });
+    }
+    if (messages.length === 0) {
+      throw new GatewayError('messages is required.', { status: 400, type: 'invalid_request_error' });
+    }
+
+    const base = baseUrl.trim().replace(/\/+$/, '');
+    const url = `${base.endsWith('/v1') ? base : `${base}/v1`}/chat/completions`;
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const apiKey = bot.key ? text(env?.[bot.key]) : '';
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    log('relay model=%s', bot.model);
+
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        redirect: 'error',
+        headers,
+        body: JSON.stringify({
+          model: bot.model,
+          messages,
+          stream: false
+        }),
+        signal: meta?.signal
+      });
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      if (error?.name === 'AbortError') {
+        throw new GatewayError('Request aborted.', { status: 499, type: 'api_error' });
+      }
+      throw asGatewayError(error, apiKey);
+    }
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new GatewayError(`${bot.name} returned unreadable JSON.`, { status: 502, type: 'api_error' });
+    }
+
+    if (!response.ok) {
+      const message = text(data?.error?.message) || `${bot.name} returned HTTP ${response.status}`;
+      throw new GatewayError(apiKey ? message.replaceAll(apiKey, '[redacted]') : message, {
+        status: response.status >= 400 && response.status <= 599 ? response.status : 502,
+        type: 'api_error'
+      });
+    }
+
+    const content = text(data?.choices?.[0]?.message?.content)
+      || text(data?.choices?.[0]?.text);
+    if (!content) {
+      throw new GatewayError(`${bot.name} returned no completion text`, { status: 502, type: 'api_error' });
+    }
+
+    return (async function* completion() {
+      yield { type: 'text', text: content };
+      yield { type: 'done', finish_reason: 'stop' };
+    })();
   }
 
   return {
@@ -97,102 +177,6 @@ function resolveBaseUrl(bot, env) {
   if (!bot.env) return '';
 
   return text(env?.[bot.env]);
-}
-
-async function relayInfer({ bot, env, fetch, messages, signal }) {
-  const baseUrl = resolveBaseUrl(bot, env);
-  if (!baseUrl) {
-    const found = bot.surfaces?.length
-      ? ` Public surfaces found: ${bot.surfaces.join(', ')}.`
-      : '';
-    const note = bot.note ? ` ${bot.note}` : '';
-    throw new GatewayError(
-      `${bot.name} needs ${bot.env} pointing at an authorized OpenAI-compatible /v1 endpoint before it can run.${found}${note}`,
-      { status: 503, type: 'api_error', code: 'provider_not_configured' }
-    );
-  }
-
-  const openaiMessages = toOpenAIMessages(messages);
-  if (openaiMessages.length === 0) {
-    throw new GatewayError('messages is required.', { status: 400, type: 'invalid_request_error' });
-  }
-
-  const base = baseUrl.trim().replace(/\/+$/, '');
-  const url = `${base.endsWith('/v1') ? base : `${base}/v1`}/chat/completions`;
-  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-  const apiKey = bot.key ? text(env?.[bot.key]) : '';
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-  log('relay model=%s', bot.model);
-
-  let response;
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      redirect: 'error',
-      headers,
-      body: JSON.stringify({
-        model: bot.model,
-        messages: openaiMessages,
-        stream: false
-      }),
-      signal
-    });
-  } catch (error) {
-    if (error instanceof GatewayError) throw error;
-    if (error?.name === 'AbortError') {
-      throw new GatewayError('Request aborted.', { status: 499, type: 'api_error' });
-    }
-    throw asGatewayError(error, apiKey);
-  }
-
-  let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new GatewayError(`${bot.name} returned unreadable JSON.`, { status: 502, type: 'api_error' });
-  }
-
-  if (!response.ok) {
-    const message = text(data?.error?.message) || `${bot.name} returned HTTP ${response.status}`;
-    throw new GatewayError(apiKey ? message.replaceAll(apiKey, '[redacted]') : message, {
-      status: response.status >= 400 && response.status <= 599 ? response.status : 502,
-      type: 'api_error'
-    });
-  }
-
-  const content = text(data?.choices?.[0]?.message?.content)
-    || text(data?.choices?.[0]?.text);
-  if (!content) {
-    throw new GatewayError(`${bot.name} returned no completion text`, { status: 502, type: 'api_error' });
-  }
-
-  return (async function* () {
-    yield { type: 'text', text: content };
-    yield { type: 'done', finish_reason: 'stop' };
-  })();
-}
-
-function toOpenAIMessages(messages) {
-  const list = Array.isArray(messages) ? messages : [];
-  const mapped = [];
-  for (const message of list) {
-    if (!message || typeof message !== 'object') continue;
-    const role = message.role;
-    if (role !== 'system' && role !== 'user' && role !== 'assistant') continue;
-    let content = typeof message.content === 'string' ? message.content : '';
-    if (Array.isArray(message.content)) {
-      const parts = [];
-      for (const block of message.content) {
-        if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
-      }
-      content = parts.join('\n');
-    }
-    if (!content) continue;
-    mapped.push({ role, content });
-  }
-
-  return mapped;
 }
 
 function text(value) {

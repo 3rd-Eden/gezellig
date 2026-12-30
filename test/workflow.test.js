@@ -30,18 +30,18 @@ test('provider help works before setup and while disabled without changing selec
   assert.match((await run(['grok', 'login'], { code: 1 })).stderr, /enable grok/);
 });
 
-test('first use, provider changes and a running gateway share the same selection', async t => {
+test('first use, provider changes and a running gateway share the same selection', async function providerSelection(t) {
   const { run, store } = await workspace(t);
   const app = createServer({ store, defaults: [], env: {} });
   t.after(() => app.close());
-  const catalog = () => app.inject({ url: '/v1/models', headers: { host: HOSTNAME } });
+  const catalog = { url: '/v1/models', headers: { host: HOSTNAME } };
   const first = await run(['providers', '--json']);
   assert.deepEqual(
     first.json().filter(entry => entry.enabled),
     []
   );
   assert.doesNotMatch((await run(['--help'])).stdout, /Save a Cursor API key/);
-  assert.deepEqual((await catalog()).json().data, []);
+  assert.deepEqual((await app.inject(catalog)).json().data, []);
   await run(['enable', 'cursor', 'unknown'], { code: 1 });
   assert.equal((await store.status('enabled')).exists, false);
 
@@ -49,11 +49,11 @@ test('first use, provider changes and a running gateway share the same selection
   assert.deepEqual((await store.get('enabled')).sort(), ['cursor', 'retail']);
   assert.match((await run(['--help'])).stdout, /Save a Cursor API key/);
   assert.deepEqual(
-    (await catalog()).json().data.map(model => model.id),
+    (await app.inject(catalog)).json().data.map(model => model.id),
     ['retail/pepper-1']
   );
   await run(['disable', 'retail', 'cursor']);
-  assert.deepEqual((await catalog()).json().data, []);
+  assert.deepEqual((await app.inject(catalog)).json().data, []);
   assert.match((await run(['cursor', 'key', '--stdin'], { code: 1 })).stderr, /enable cursor/);
   const response = await app.inject({
     method: 'POST',
@@ -65,7 +65,7 @@ test('first use, provider changes and a running gateway share the same selection
   assert.equal(response.json().error.code, 'provider_disabled');
 });
 
-test('keys from stdin stay out of command output and survive disable and enable', async t => {
+test('keys from stdin stay out of command output and survive disable and enable', async function storedKeys(t) {
   const { run, store } = await workspace(t);
   await run(['enable', 'cursor', 'litellm']);
   const secret = 'local-secret-for-storage-test';
@@ -96,20 +96,23 @@ test('keys from stdin stay out of command output and survive disable and enable'
   assert.deepEqual(await store.get('enabled'), ['litellm']);
 });
 
-test('a different proxy URL cannot reuse stored credentials from the old URL', async t => {
+test('a different proxy URL cannot reuse stored credentials from the old URL', async function proxyCredentials(t) {
   const { run } = await workspace(t);
-  const url = async value => run(['litellm', 'url', value]);
-  const configured = async () => (await run(['usage', '--json'])).json().providers[0].configured;
+  const original = 'https://one.example/v1';
+  const usage = ['usage', '--json'];
   await run(['enable', 'litellm']);
-  await url('https://one.example/v1');
+  await run(['litellm', 'url', original]);
   await run(['litellm', 'key', '--stdin'], { input: 'alpha' });
-  assert.equal(await configured(), true);
-  await url('https://two.example/v1');
-  assert.equal(await configured(), false);
-  await url('https://one.example/v1');
-  assert.equal(await configured(), true);
-  await run(['litellm', 'url', 'https://user:password@three.example'], { code: 1 });
-  assert.equal(await configured(), true);
+  assert.equal((await run(usage)).json().providers[0].configured, true);
+
+  for (const [url, code, configured] of [
+    ['https://two.example/v1', 0, false],
+    [original, 0, true],
+    ['https://user:password@three.example', 1, true]
+  ]) {
+    await run(['litellm', 'url', url], { code });
+    assert.equal((await run(usage)).json().providers[0].configured, configured);
+  }
 });
 
 test('OpenAI stdin keeps the supplied key and rejects malformed commands without changing the grant', async function openaiInput(t) {
@@ -144,7 +147,7 @@ test('OpenAI stdin keeps the supplied key and rejects malformed commands without
   }
 });
 
-test('empty setup explains sign-in and never switches to a key or relay', async t => {
+test('empty setup explains sign-in and never switches to a key or relay', async function emptySetup(t) {
   const { run, store } = await workspace(t);
   const setup = await run(['setup', 'grok', '--json'], { code: 1 });
   assert.equal(setup.json().accounts[0].name, 'grok');
@@ -165,7 +168,7 @@ test('empty setup explains sign-in and never switches to a key or relay', async 
   assert.doesNotMatch(unknown.stderr, /never-forward-this/);
 });
 
-test('client settings reference the gateway token without embedding its value', async t => {
+test('client settings reference the gateway token without embedding its value', async function clientSettings(t) {
   const { run } = await workspace(t);
   const env = { GEZELLIG_TOKEN: 'only-the-gateway-knows' };
   await run(['enable', 'retail']);
@@ -193,7 +196,7 @@ test('client settings reference the gateway token without embedding its value', 
   await run(['hosts', '--remove', 'unexpected'], { code: 1 });
 });
 
-test('run forwards options to the bundled client and reports a missing client', async t => {
+test('run forwards options to the bundled client and reports a missing client', async function runClient(t) {
   const { run } = await workspace(t);
   const ready = await run(['run', 'codex'], { code: 1 });
   assert.match(ready.stderr, /gezellig setup/);
@@ -318,7 +321,7 @@ test('the Codex client respects provider selection and a cleared route', async f
   assert.deepEqual(await store.get('enabled'), ['retail']);
 });
 
-test('live diagnostics require subscriptions and cannot fall back to a key or relay', async t => {
+test('live diagnostics require subscriptions and cannot fall back to a key or relay', async function liveDiagnostics(t) {
   const { run } = await workspace(t);
   const empty = await run(['doctor', '--live', '--json'], { code: 1 });
   assert.deepEqual(empty.json(), { ok: false, results: [] });
@@ -338,13 +341,13 @@ test('live diagnostics require subscriptions and cannot fall back to a key or re
   await run(['models', '--live'], { code: 1 });
 });
 
-test('installing a Codex profile is idempotent and preserves the main config and manual edits', async t => {
+test('installing a Codex profile is idempotent and preserves the main config and manual edits', async function installProfile(t) {
   const { run, home, store, env: isolated } = await workspace(t);
   await store.set('enabled', ['codex']);
   await store.set('route', ['codex/example']);
   const env = { PATH: dirname(process.execPath), GEZELLIG_TOKEN: 'only-for-the-test' };
-  const install = code => run(['connect', 'codex', '--install', '--json'], { env, code });
-  const first = (await install(0)).json();
+  const install = ['connect', 'codex', '--install', '--json'];
+  const first = (await run(install, { env })).json();
   assert.equal(first.created, true);
   assert.equal(first.path, join(home, '.codex', 'gezellig.config.toml'));
   const settings = await readFile(first.path, 'utf8');
@@ -353,7 +356,9 @@ test('installing a Codex profile is idempotent and preserves the main config and
   assert.match(settings, /env_key = "GEZELLIG_TOKEN"/);
   assert.match(settings, /http_headers = \{ "x-gezellig-client" = "codex" \}/);
   assert.doesNotMatch(settings, /only-for-the-test/);
-  assert.equal(JSON.parse(await readFile(first.catalog, 'utf8')).models[0].slug, 'gezellig/auto');
+  const [route] = JSON.parse(await readFile(first.catalog, 'utf8')).models;
+  assert.equal(route.slug, 'gezellig/auto');
+  assert.match(route.description, /saved route/);
   if (process.platform !== 'win32') {
     assert.equal((await stat(first.path)).mode & 0o777, 0o600);
     assert.equal((await stat(first.catalog)).mode & 0o777, 0o600);
@@ -367,16 +372,16 @@ test('installing a Codex profile is idempotent and preserves the main config and
   assert.equal(JSON.parse(prompt.stdout).at(-1).content[0].text, 'Check this profile');
   const main = join(home, '.codex', 'config.toml');
   await writeFile(main, '# user settings\n');
-  assert.equal((await install(0)).json().created, false);
+  assert.equal((await run(install, { env })).json().created, false);
   await writeFile(first.path, '# user profile\n');
   await unlink(first.catalog);
-  assert.match((await install(1)).stderr, /Kept existing Codex files/);
+  assert.match((await run(install, { env, code: 1 })).stderr, /Kept existing Codex files/);
   assert.equal(await readFile(first.path, 'utf8'), '# user profile\n');
   assert.equal(await readFile(main, 'utf8'), '# user settings\n');
   await assert.rejects(stat(first.catalog), { code: 'ENOENT' });
 });
 
-test('Codex cannot connect to or launch a Platform model', async t => {
+test('Codex cannot connect to or launch a Platform model', async function platformModel(t) {
   const { run } = await workspace(t);
   await run(['enable', 'openai']);
   const model = 'openai/gpt-6.3-astra';
