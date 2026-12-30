@@ -19,7 +19,9 @@ Run `npm run changeset` for a change that affects users. Choose **patch** for a 
 2. Review the version, lockfile and changelog in **Release Gezellig**. Changesets updates this pull request as more changes arrive. To prepare it manually, run `npm run version-packages` on a branch and open a PR with the resulting changes.
 3. Merge the release PR when you want to publish. The workflow tests the merge, checks the exact archive and publishes it to npm with provenance. Changesets creates the Git tag and GitHub release.
 
-If publication fails, correct the cause and run **Release → Run workflow** on `main`. Changesets checks the registry and skips versions that are already there.
+Changesets builds the publish plan and package together. If GitHub cannot download the package for testing, the workflow retries the same archive after 5 seconds and then after another 15 seconds. If all three attempts fail, the workflow stops before publication.
+
+The workflow never retries an npm publish automatically. If a release fails, check `npm view gezellig version` and the failed step. Correct the cause and run **Release → Run workflow** on `main` if needed. Changesets checks the registry and skips versions that are already there.
 
 ### Maintainer setup
 
