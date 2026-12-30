@@ -51,18 +51,36 @@ jobs:
           npm run version-packages
           mkdir -p "$RUNNER_TEMP/release/packages"
           npm pack --pack-destination "$RUNNER_TEMP/release/packages"
+      # Let Changesets plan and pack locally. The plan uploaded by select-mode
+      # can take time to appear in GitHub's artifact service.
       - id: pack
         if: steps.select.outputs.mode == 'publish'
         uses: changesets/action/pack@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
-        with:
-          publish-plan-artifact-id: ${{ steps.select.outputs.publish-plan-artifact-id }}
       - name: Download the exact archive for publication
+        id: download
         if: steps.select.outputs.mode == 'publish'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
+        continue-on-error: true
+        uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: &archive
           artifact-ids: ${{ steps.pack.outputs.pack-dir-artifact-id }}
           path: ${{ runner.temp }}/release
           merge-multiple: true
+      - name: Wait for the archive to become available
+        if: steps.download.outcome == 'failure'
+        run: sleep 5
+      - name: Retry the archive download
+        id: retry
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: *download
+        with: *archive
+      - name: Wait before the final download attempt
+        if: steps.retry.outcome == 'failure'
+        run: sleep 15
+      - name: Download the archive or stop the release
+        if: steps.retry.outcome == 'failure'
+        uses: *download
+        with: *archive
       - name: Start the bundled Codex from an empty project
         if: steps.select.outputs.mode == 'version' || steps.select.outputs.mode == 'publish'
         shell: bash
