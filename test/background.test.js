@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { workspace } from '../checks/workspace.mjs';
@@ -43,16 +45,19 @@ test('idle gateways release the port and reject invalid timeouts', async functio
   const invalid = await run(start, { env: { GEZELLIG_IDLE_MS: '0' }, code: 1 });
   assert.match(invalid.stderr, /GEZELLIG_IDLE_MS/);
   const result = await run(start, { env: { GEZELLIG_IDLE_MS: '200' } });
+  const { hostname, port } = new URL(result.stdout.trim());
+  const probe = createServer();
   const signal = AbortSignal.timeout(5000);
-  while (true) {
+  // An HTTP request can race shutdown or reset the idle timer. Check the port directly.
+  while (!probe.listening) {
     await delay(50, undefined, { signal });
     try {
-      await fetch(result.stdout.trim() + '/models', { signal });
+      await once(probe.listen(Number(port), hostname), 'listening');
     } catch (error) {
-      assert.equal(error.cause?.code, 'ECONNREFUSED');
-      break;
+      if (error.code !== 'EADDRINUSE') throw error;
     }
   }
+  await once(probe.close(), 'close');
   assert.equal((await run(['status', '--json'])).json().running, false);
 });
 
