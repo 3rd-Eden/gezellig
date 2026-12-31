@@ -92,6 +92,7 @@ export async function startTurn(routes, candidates, parsed, signal, automatic, p
       target: name + '/' + upstream,
       scope,
       billing: provider.billing ?? 'external',
+      nativeLimit: provider.nativeLimit ?? (provider.billing === 'platform'),
       resumed
     };
   }

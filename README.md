@@ -89,6 +89,12 @@ npx gezellig models
 
 Automatic routing prefers the verified allowance that resets first. Text and tools can select different models. To keep the order fixed, pass the full IDs from your model list to `npx gezellig route`. Run `npx gezellig route auto` to return to reset order. A request to an explicit model stays with that model. A failed subscription request never silently moves to API billing. An optional Platform fallback requires a separate explicit opt-in after a confirmed Codex cap.
 
+**From Gezellig 2.2.0.** To use Grok first even when its default model changes, set `auto: ['grok', 'codex']` in [gezellig.config.js](USAGE.md#configure-gezellig). Run [`npx gezellig usage --provider grok`](USAGE.md#check-remaining-allowances) to check the shared Grok and Cursor balance without sending a prompt.
+
+## Give a worker one task
+
+**Available with the upcoming Gezellig 2.2.0 release.** Pipe one task to [`npx gezellig run --stdin --json`](USAGE.md#run-one-assignment). With `auto: ['grok', 'codex']`, Gezellig uses Grok until its included allowance runs out. The next assignment can use Codex. The default reserve is zero. Choose which files the worker can read and change. Check any overage warning, the selected model and the diff before you accept the work.
+
 ## Connect your editor
 
 ![Two editor choices connecting to the same local gateway](assets/editors.webp)
@@ -99,6 +105,12 @@ For an existing compatible client, run `npx gezellig serve` in one terminal and 
 
 <details>
 <summary>Other connections and saved settings</summary>
+
+Gezellig 2.2.0 adds [free models from Kilo, OpenRouter and Routeway](USAGE.md#free-models). Kilo works without a key. Use the full model ID and keep private data out of free requests.
+
+You can also [connect a coding plan](USAGE.md#coding-plans) from Z.ai, MiniMax, StepFun, Kimi or Bailian. Only verified GLM, MiniMax and StepFun allowances can join an automatic route. Bailian requires an interactive client.
+
+[GroqCloud, Cloudflare Workers AI, Zro, Vercel AI Gateway and Puter](USAGE.md#accounts-you-select-by-name) require an explicit model. These accounts can incur charges. Puter offers Gemini through its own account credits.
 
 For Cursor SDK access, run `npx gezellig enable cursor`, then pipe the key to `npx gezellig cursor key --stdin`. Cursor SDK requests can incur API charges.
 

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { workspace } from '../checks/workspace.mjs';
@@ -20,10 +22,12 @@ test('two launchers share a private gateway and stop leaves other workspaces alo
     assert.equal((await fetch(url + '/models')).status, 401);
     const { token } = await left.store.get('background');
     const headers = { authorization: 'Bearer ' + token };
-    await left.run(['enable', 'retail']);
+    await left.run(['enable', 'retail', 'openrouter', 'kilo']);
     const catalog = await fetch(url + '/models', { headers });
     assert.equal(catalog.status, 200);
-    assert.deepEqual((await catalog.json()).data, []);
+    const body = await catalog.json();
+    assert.deepEqual(body.data, []);
+    assert.deepEqual(body.providers, []);
     const stop = await fetch(new URL('/api/background', url), { method: 'POST', headers });
     assert.equal(stop.status, 403);
 
@@ -36,6 +40,27 @@ test('two launchers share a private gateway and stop leaves other workspaces alo
     assert.equal((await fetch(url + '/models', { headers })).status, 200);
   } finally {
     await Promise.all([left.run(['stop']), right.run(['stop'])]);
+  }
+});
+
+test('a background gateway keeps the settings its launcher verified', async function configuredGateway(t) {
+  const { home, run, store, directory } = await workspace(t);
+  const path = join(home, 'gezellig.config.js');
+  const env = { GEZELLIG_STORAGE_DIR: '', GEZELLIG_STORAGE_BACKEND: '', GEZELLIG_CONFIG: path };
+  const route = ['grok/grok-4.7', 'codex/example'];
+  await writeFile(path, 'export default ' + JSON.stringify({ storage: { directory, backend: 'file' }, auto: route }));
+  await run(['enable', 'codex', 'grok'], { env });
+  const start = ['serve', '--background'];
+  const url = (await run(start, { env })).stdout.trim();
+  try {
+    const { token } = await store.get('background');
+    const response = await fetch(url + '/usage', { headers: { authorization: 'Bearer ' + token } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).route, route);
+    assert.equal((await store.status('route')).exists, false);
+    assert.match((await run(start, { code: 1 })).stderr, /gezellig stop/);
+  } finally {
+    await run(['stop'], { env });
   }
 });
 

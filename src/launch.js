@@ -44,17 +44,26 @@ export function subscriptionChild(executable, args, options, signal) {
   };
 }
 
-/** Run a login or editor in the current terminal and forward shutdown signals. */
-export async function launch(executable, args, env, npmPackage) {
+/** Run a login, editor or one piped assignment and forward shutdown signals. */
+export async function launch(executable, args, env, npmPackage, job) {
   if (npmPackage) {
     args = ['--yes', '--package=' + npmPackage, '--', executable, ...args];
     executable = 'npx';
   }
-  const child = spawn(executable, args, { stdio: 'inherit', env, windowsHide: true });
+  job?.signal.throwIfAborted();
+  const child = spawn(executable, args, {
+    stdio: job ? ['pipe', 'pipe', 'ignore'] : 'inherit', cwd: job?.cwd, env, windowsHide: true
+  });
   const interrupt = () => child.kill('SIGINT');
   const terminate = () => child.kill('SIGTERM');
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  if (job) {
+    createInterface({ input: child.stdout }).on('line', job.onLine);
+    job.signal.addEventListener('abort', terminate, { once: true });
+    child.stdin.on('error', () => terminate());
+    child.stdin.end(job.input);
+  }
   try {
     const [code, signal] = await once(child, 'close');
 
@@ -65,5 +74,6 @@ export async function launch(executable, args, env, npmPackage) {
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    job?.signal.removeEventListener('abort', terminate);
   }
 }

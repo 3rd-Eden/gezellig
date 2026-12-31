@@ -59,7 +59,7 @@ export function subscription({ name, label, setup, login, inspect, run, supports
     name,
     label,
     setup,
-    async login() {
+    login: login && async function signIn() {
       const code = await login();
       // The launcher checks the same account again immediately after sign-in.
       invalidateStatus();
@@ -67,6 +67,7 @@ export function subscription({ name, label, setup, login, inspect, run, supports
       return code;
     },
     supportsTools,
+    nativeLimit: options?.limitOutput === false,
     billing: 'subscription',
     status,
     ...accountCatalog(name, status),
@@ -88,7 +89,7 @@ export function signedOut(setup, turn) {
 }
 
 /** Refuse a request before the provider can draw from a paid fallback. */
-export function checkAllowance(label, account, model) {
+export function checkAllowance(label, account, model, policy) {
   if (!account.configured) {
     throw new GatewayError(account.detail, {
       status: 503,
@@ -121,4 +122,5 @@ export function checkAllowance(label, account, model) {
       code: 'quota_unknown'
     });
   }
+  policy?.(account, model);
 }

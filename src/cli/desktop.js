@@ -55,7 +55,7 @@ export async function desktopApp(client, env) {
 }
 
 /** Give each selected model an isolated app profile and keep the gateway after launch. */
-export async function launchDesktop({ client, models, descriptions, bundle, store, env }) {
+export async function launchDesktop({ client, models, descriptions, bundle, store, env, settings }) {
   const [model] = models;
   const { directory } = await store.status();
   const root = join(directory, 'desktop', client, encodeURIComponent(model));
@@ -67,7 +67,7 @@ export async function launchDesktop({ client, models, descriptions, bundle, stor
   const privateFile = { flag: 'wx', mode: 0o600 };
   const privateDirectory = { recursive: true, mode: 0o700 };
   await mkdir(data, privateDirectory);
-  await background(store, 'serve', env, async function open(url, token) {
+  await background(store, 'serve', env, settings, async function open(url, token) {
     let update;
     if (codex) {
       const home = join(root, 'home');

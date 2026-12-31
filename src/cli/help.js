@@ -1,8 +1,10 @@
 import help from 'send-help';
 import pkg from '../../package.json' with { type: 'json' };
 import { PUBLIC_URL } from '../constants.js';
+import { usesAllowance } from '../providers/interface.js';
 
 const jsonFlag = { '--json': ['Write JSON for scripts.'] };
+
 export const clientCommands = {
   codex: {
     description: [
@@ -38,7 +40,7 @@ export const baseCommands = {
   ...clientCommands,
   setup: {
     description: [
-      'Find signed-in subscriptions and route by the next reset.',
+      'Check signed-in subscriptions and enabled plans. Route by the next reset.',
       'Name providers to limit discovery. Keep any manual route.'
     ],
     examples: ['gezellig setup', 'gezellig setup codex grok'],
@@ -72,7 +74,7 @@ export const baseCommands = {
     examples: ['gezellig doctor', 'gezellig doctor --live', 'gezellig doctor --live codex grok'],
     flags: {
       ...jsonFlag,
-      '--live': ['Send a test prompt to each selected subscription. This uses allowance.']
+      '--live': ['Check subscriptions and free models. Name other accounts explicitly. API charges can apply.']
     }
   },
   models: {
@@ -81,14 +83,20 @@ export const baseCommands = {
     flags: jsonFlag
   },
   usage: {
-    description: ['Check available subscription usage and reset times.'],
-    examples: ['gezellig usage'],
-    flags: jsonFlag
+    description: ['List remaining allowances and reset times without sending a prompt.'],
+    examples: ['gezellig usage', 'gezellig usage --provider grok --json'],
+    flags: {
+      ...jsonFlag,
+      '--provider': ['Repeat this flag or separate IDs with commas. Cursor and Grok share one allowance.'],
+      '--config': ['Load a trusted JavaScript configuration file.']
+    }
   },
   route: {
     description: [
       'Set or show the order for gezellig/auto.',
-      'Use auto to try the allowance that resets first. Use clear to turn off automatic routing.'
+      'Use auto to try the allowance that resets first. Use clear to turn off automatic routing.',
+      'An auto list in gezellig.config.js takes precedence over the saved route.',
+      'Use gezellig --config <file> route to inspect a trusted file.'
     ],
     examples: [
       'gezellig route auto',
@@ -105,10 +113,21 @@ export const baseCommands = {
   run: {
     description: [
       'Launch a client with a saved route or a specific model.',
-      'Use the automatic route or give a provider/model ID. Put client options after --.'
+      'Use the automatic route or give a provider/model ID. Put client options after --.',
+      'For one unattended assignment, pipe the task to run --stdin. Only named files are shared.'
     ],
-    examples: ['gezellig run codex', 'gezellig run claude -- -p "Hello"', 'gezellig run grok', 'gezellig run opencode'],
-    flags: {}
+    examples: ['gezellig run codex', 'gezellig run claude -- -p "Hello"', 'gezellig run grok', 'gezellig run opencode',
+      'gezellig run --stdin --json', 'gezellig run --stdin --model grok/grok-4.7 --read README.md'],
+    flags: {
+      '--stdin': ['Read one assignment. Use the bundled Codex client with an included subscription.'],
+      '--model': ['Pin a full provider/model ID.'],
+      '--provider': ['Limit the configured route to these accounts. Repeat to allow several.'],
+      '--reserve': ['Require more than this percentage in each allowance window. Default 0.'],
+      '--optional': ['Require a pinned --model to appear on the configured route.'],
+      '--read': ['Include a workspace text file. Repeat for more files.'],
+      '--write': ['Allow creation or updates to this workspace file. Repeat for more files.'],
+      ...jsonFlag
+    }
   },
   serve: {
     description: [`Listen on ${PUBLIC_URL}.`],
@@ -172,6 +191,7 @@ export function providerCommand(provider) {
     return { description: [provider.setup], examples: ['gezellig ' + provider.name + ' login'], flags: {} };
   }
   const label = providerLabel(provider);
+  const command = 'gezellig ' + provider.name + ' key' + (provider.accountId ? ' <account-id>' : '');
   const summary =
     typeof provider.summary === 'string' && provider.summary.trim()
       ? provider.summary.trim()
@@ -181,12 +201,13 @@ export function providerCommand(provider) {
     description: [
       summary,
       ...(provider.login
-        ? [`gezellig ${provider.name} login opens a browser to create an expiring API key.`]
+        ? [`gezellig ${provider.name} login opens a browser to sign in.`]
         : []),
-      `gezellig ${provider.name} key stores { apiKey } in the ${provider.name} record. Enter it at the masked prompt or pipe it with --stdin.`,
-      'Legacy positional keys can remain in shell history.'
+      `${command} stores the key in the ${provider.name} record. Enter it at the masked prompt or pipe it with --stdin.`,
+      ...(provider.accountId ? ['Use the 32-character ID from your Cloudflare account.'] : []),
+      ...(usesAllowance(provider) ? [] : ['Legacy positional keys can remain in shell history.'])
     ],
-    examples: [`gezellig ${provider.name} key`, `gezellig ${provider.name} key --stdin`],
+    examples: [command, command + ' --stdin'],
     flags: { '--stdin': ['Read the secret from stdin.'] }
   };
 }

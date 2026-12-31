@@ -64,12 +64,15 @@ export function createGrok(options = {}) {
 
     return {
       configured: status === 'ok',
+      plan: verified ? plan : undefined,
+      // The Plus plan fixes first-party models at standard speed. The CLI has no Fast override.
+      standardSpeed: plan === 'Plus',
       tools: Boolean(auth),
       models: JSON.parse(list.stdout).filter(item => standardModels.has(item.id)),
       detail: verified
         ? `${plan}, shared Cursor and Grok allowance`
         : 'Check grok usage --json for plan coverage.',
-      windows: verified ? [{ remaining: 100 - usedPercent, resetsAt, minutes: 10080 }] : [],
+      windows: verified ? [{ period, remaining: 100 - usedPercent, resetsAt, minutes: 10080 }] : [],
       overage: payAsYouGo?.mode,
       available: verified ? usedPercent < 100 : null
     };
@@ -102,7 +105,7 @@ export function createGrok(options = {}) {
       });
     }
     signal.throwIfAborted();
-    checkAllowance('Grok', account, model);
+    checkAllowance('Grok', account, model, options.policy);
     const bridge = tools.length ? await openGrokTools(tools, turn) : null;
     const permissions = bridge
       ? ['--disallowed-tools', 'read_file', '--allow', 'MCPTool(gezellig__*)']
@@ -213,5 +216,5 @@ export function createGrok(options = {}) {
     options
   );
 
-  return provider;
+  return { ...provider, allowanceAliases: ['cursor'] };
 }

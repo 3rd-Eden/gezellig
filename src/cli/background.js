@@ -1,9 +1,10 @@
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 
 /** Start, inspect or stop the private subscription gateway for this settings directory. */
-export async function background(store, command, env, launch) {
+export async function background(store, command, env, settings, launch) {
   return store.lock('background', async function manage(lease) {
     const saved = await lease.get();
     const start = command === 'serve';
@@ -23,6 +24,8 @@ export async function background(store, command, env, launch) {
         running = probe.headers.get('x-gezellig-instance') === saved.instance;
         if (!running && start)
           throw new Error('Another service uses port ' + saved.port + '. Free the port and try again.');
+        if (running && start && !isDeepStrictEqual(saved.route, settings.route))
+          throw new Error('The configured route changed. Run gezellig stop before restarting the gateway.');
       }
       if (running && command !== 'status') {
         const response = await fetch(endpoint, {
@@ -49,6 +52,7 @@ export async function background(store, command, env, launch) {
         throw new Error('Set GEZELLIG_IDLE_MS to a whole number from 1 to 2147483647.');
       }
       session = {
+        ...(settings.route && { route: settings.route }),
         instance: randomUUID(),
         control: randomUUID(),
         token: saved?.token ?? randomUUID(),
@@ -68,7 +72,7 @@ export async function background(store, command, env, launch) {
 
         return result.port;
       });
-      child.send({ ...session, idle });
+      child.send({ ...session, idle, storage: settings.storage });
       try {
         session.port = await ready;
       } catch (error) {

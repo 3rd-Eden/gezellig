@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Storage } from 'cli-storage';
 import { createServer, HOSTNAME } from 'gezellig';
+import { workspace } from '../checks/workspace.mjs';
+import { main } from '../src/bin.js';
 
 const headers = { host: HOSTNAME };
 const model = 'gezellig/auto';
@@ -16,6 +21,7 @@ const messages = [{ role: 'user', content: words }];
 // allowance. A copy operation returns the converted text to the caller's tool.
 function convert(name, changeCase, { reset, remaining = 100, supportsTools = true } = {}) {
   const account = { remaining, reset, copies: new Set() };
+
   return {
     name,
     account,
@@ -32,7 +38,9 @@ function convert(name, changeCase, { reset, remaining = 100, supportsTools = tru
         windows: account.windows ?? [{ remaining: account.remaining, resetsAt: account.reset }],
         modelWindows: account.modelWindows,
         credit: account.credit,
-        models: [{ id: 'text' }]
+        overage: account.overage,
+        standardSpeed: account.standardSpeed,
+        models: account.models ?? [{ id: 'text' }]
       };
     },
     async list() {
@@ -43,12 +51,17 @@ function convert(name, changeCase, { reset, remaining = 100, supportsTools = tru
     },
     async *infer(request) {
       const last = request.messages.at(-1);
-      const content = changeCase(last.content);
+      let content = changeCase(last.content);
+      const patch = request.tools.some(tool => tool.name === 'apply_patch');
+      if (patch && last.role === 'user' && account.destination) {
+        const line = content.slice(content.lastIndexOf('\n') + 1);
+        content = '*** Begin Patch\n*** Add File: ' + account.destination + '\n+' + line + '\n*** End Patch';
+      }
       account.remaining = Math.max(0, account.remaining - last.content.length);
       if (last.role === 'tool') {
         assert.ok(account.copies.delete(last.toolCallId));
       } else if (
-        request.tools.some(tool => tool.name === 'copy') ||
+        patch || request.tools.some(tool => tool.name === 'copy') ||
         request.toolChoice?.mode === 'function'
       ) {
         const id = 'copy_' + account.copies.size;
@@ -56,10 +69,11 @@ function convert(name, changeCase, { reset, remaining = 100, supportsTools = tru
         yield {
           type: 'tool_call',
           id,
-          name: request.toolChoice?.name || 'copy',
+          name: patch ? 'apply_patch' : request.toolChoice?.name || 'copy',
           arguments: { input: content }
         };
         yield { type: 'done', finish_reason: 'tool_calls' };
+
         return;
       }
       yield { type: 'text', text: content };
@@ -67,6 +81,174 @@ function convert(name, changeCase, { reset, remaining = 100, supportsTools = tru
     }
   };
 }
+
+// Exercise the real CLI entry and bundled Codex client with the local conversion service.
+async function assignments(t) {
+  const { home, env, store } = await workspace(t);
+  const upper = convert('upper', text => text.toUpperCase(), { remaining: 10000 });
+  const lower = convert('lower', text => text.toLowerCase(), { remaining: 10000 });
+  upper.allowanceAliases = ['shared'];
+  const providers = [lower, upper];
+  for (const [index, provider] of providers.entries()) {
+    const resetsAt = new Date(Date.now() + (index + 1) * 3600000).toISOString();
+    provider.account.overage = false;
+    provider.account.windows = [{ remaining: 80, period: 'daily', resetsAt }];
+  }
+  await store.set('route', ['upper/text', 'lower/text']);
+  async function run(...args) {
+    let output = '';
+    const stdout = { write(chunk) { output += chunk; } };
+    const code = await main(['node', 'gezellig', 'run', '--stdin', '--json', ...args], {
+      providers, store, env, stdout, stdin: words, signal: t.signal
+    });
+    const result = JSON.parse(output);
+    assert.equal(result.status, ['completed', 'skipped', 'failed'][code], result.reason);
+
+    return result;
+  }
+
+  return { run, upper: upper.account, lower: lower.account, home, env, store };
+}
+
+test('assignments follow the configured route and keep optional pins inside it', async function order(t) {
+  const { run, home, env, store } = await assignments(t);
+  await store.set('route', { strategy: 'reset', models: ['upper/text', 'lower/text'] });
+  const saved = await run('--optional');
+  assert.equal(saved.status, 'completed', saved.reason);
+  assert.equal(saved.model, 'lower/text');
+  assert.ok(saved.reply.endsWith(words.toLowerCase()));
+  env.GEZELLIG_CONFIG = join(home, 'gezellig.config.mjs');
+  await writeFile(env.GEZELLIG_CONFIG, 'export default {auto:["shared","lower/text"]}');
+  const configured = await run('--optional');
+  assert.equal(configured.model, 'upper/text');
+  assert.ok(configured.reply.endsWith(words.toUpperCase()));
+  await writeFile(env.GEZELLIG_CONFIG, 'export default {auto:["shared"]}');
+  assert.equal((await run('--optional', '--provider', 'shared')).provider, 'upper');
+  assert.equal((await run('--optional', '--model', 'lower/text')).status, 'skipped');
+  assert.equal((await run('--model', 'lower/text')).model, 'lower/text');
+  await store.set('enabled', ['lower']);
+  assert.equal((await run('--model', 'upper/text')).status, 'skipped');
+  assert.equal((await run('--optional')).status, 'skipped');
+  assert.equal((await store.get('route')).strategy, 'reset');
+});
+
+test('assignments use the first configured allowance down to zero and warn about overage', async function drain(t) {
+  const { run, upper, lower, env, home } = await assignments(t);
+  env.GEZELLIG_CONFIG = join(home, 'gezellig.config.js');
+  await writeFile(env.GEZELLIG_CONFIG, 'export default {auto:["shared","lower"]}');
+  upper.windows = [{ remaining: 0.1, period: 'weekly', resetsAt: new Date(Date.now() + 6 * 86400000).toISOString() }];
+  upper.overage = 'unlimited';
+  lower.overage = undefined;
+  const first = await run('--optional');
+  assert.equal(first.model, 'upper/text', first.reason);
+  assert.match(first.warning, /overage/i);
+  assert.equal(lower.remaining, 10000);
+  const used = upper.remaining;
+  assert.ok(used < 10000);
+
+  upper.windows[0].remaining = 0;
+  const next = await run();
+  assert.equal(next.model, 'lower/text', next.reason);
+  assert.match(next.warning, /overage.*unknown/i);
+  assert.equal(upper.remaining, used);
+  assert.ok(lower.remaining < 10000);
+
+  lower.available = false;
+  assert.equal((await run()).status, 'skipped');
+  upper.windows[0].remaining = 100;
+  upper.overage = false;
+  const renewed = await run();
+  assert.equal(renewed.model, 'upper/text');
+  assert.equal(renewed.warning, undefined);
+});
+
+test('assignments require verified coverage and respect an explicit reserve in every window', async function policy(t) {
+  const { run, upper, lower, env } = await assignments(t);
+  const quota = upper.windows[0];
+  const first = ['--optional', '--provider', 'upper'];
+  upper.overage = 'off';
+  upper.standardSpeed = false;
+  assert.match((await run(...first)).reason, /standard-speed/);
+  upper.standardSpeed = true;
+  for (const change of [{ remaining: 0 }, { remaining: null }, { resetsAt: null }, { resetsAt: '2021-01-01' }]) {
+    upper.windows = [quota, { ...quota, ...change }];
+    assert.equal((await run(...first)).status, 'skipped');
+  }
+  upper.windows = [quota];
+  upper.modelWindows = { text: [{ ...quota, remaining: 5 }] };
+  env.SUBSCRIPTION_RESERVE = '5';
+  upper.overage = true;
+  assert.match((await run('--model', 'upper/text')).reason, /reserve/);
+  const next = await run('--optional');
+  assert.equal(next.status, 'completed', next.reason);
+  assert.equal(next.model, 'lower/text');
+  assert.equal(next.warning, undefined);
+  assert.equal(upper.remaining, 10000);
+  assert.ok(lower.remaining < 10000);
+  assert.equal((await run('--reserve', '4.99')).model, 'upper/text');
+  assert.match((await run('--reserve', '0')).warning, /overage/i);
+  upper.models = [{ id: 'auto' }, { id: 'text-fast' }];
+  for (const id of ['auto', 'text-fast', 'text']) {
+    assert.equal((await run('--model', 'upper/' + id)).status, 'skipped');
+  }
+});
+
+test('assignments can read inputs and patch only the granted destination', async function files(t) {
+  const { run, upper, lower } = await assignments(t);
+  const folder = await mkdtemp(join(process.cwd(), 'assignment-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const input = join(folder, 'source.txt');
+  const output = join(folder, 'output file.txt');
+  const neighbor = join(folder, 'neighbor.txt');
+  await writeFile(input, 'only named inputs');
+  upper.destination = relative(process.cwd(), output);
+  const read = await run('--optional', '--read', input);
+  assert.equal(read.status, 'completed', read.reason);
+  assert.match(read.reply, /ONLY NAMED INPUTS/);
+  await assert.rejects(readFile(output), { code: 'ENOENT' });
+  const before = upper.remaining;
+  const edited = await run('--optional', '--read', input, '--write', output);
+  if (process.platform === 'linux' && edited.reason?.includes('sandbox is unavailable')) {
+    // Independently confirm the kernel restriction. A spurious refusal on a capable host must fail.
+    const codex = fileURLToPath(import.meta.resolve('@openai/codex/bin/codex.js'));
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [codex, 'sandbox', '--', '/bin/true'], {
+        cwd: folder, env: { HOME: folder, CODEX_HOME: folder }
+      }),
+      /bwrap:|bubblewrap/i
+    );
+    assert.equal(edited.status, 'failed');
+    assert.equal(upper.remaining, before);
+    assert.equal(lower.remaining, 10000);
+    await assert.rejects(readFile(output), { code: 'ENOENT' });
+    t.diagnostic('Linux sandbox unavailable. Verified refusal before dispatch.');
+
+    return;
+  }
+  assert.equal(edited.status, 'completed', edited.reason);
+  assert.equal(await readFile(output, 'utf8'), words.toUpperCase() + '\n');
+  upper.destination = relative(process.cwd(), neighbor);
+  const refused = await run('--optional', '--write', output);
+  assert.equal(refused.status, 'failed');
+  assert.equal(refused.model, 'upper/text');
+  await assert.rejects(readFile(neighbor), { code: 'ENOENT' });
+
+  // The edit consumes the remaining allowance. A second account must never receive the tool result.
+  upper.remaining = words.length;
+  const partial = await run('--optional', '--write', neighbor);
+  assert.equal(partial.status, 'failed');
+  assert.equal(partial.model, 'upper/text');
+  assert.match(partial.reason, /partial edits/);
+  await assert.rejects(readFile(neighbor), { code: 'ENOENT' });
+  assert.equal(await readFile(input, 'utf8'), 'only named inputs');
+  assert.equal(lower.remaining, 10000);
+
+  // An explicitly assigned update replaces the existing text after the client completes.
+  lower.destination = relative(process.cwd(), output);
+  const updated = await run('--optional', '--provider', 'lower', '--write', output);
+  assert.equal(updated.status, 'completed', updated.reason);
+  assert.equal(await readFile(output, 'utf8'), words.toLowerCase() + '\n');
+});
 
 function gateway(t, options) {
   const app = createServer({ env: {}, ...options });
@@ -143,6 +325,22 @@ test('model descriptions distinguish reset periods, unknown allowances and local
   assert.equal(shared.description, '75.13% left (5h) · <0.01% left (weekly) · Routes requests to fast.');
   assert.equal(unknown.description, 'Budget unknown · Routes requests to limited.');
   assert.match(local.description, /^37\.5% left \(local estimate\) .*Platform API budget\. Charges can apply\./);
+});
+
+test('provider order takes priority over reset time until the first allowance runs out', async function priority(t) {
+  const upper = convert('upper', text => text.toUpperCase(), {
+    remaining: 1, reset: new Date(Date.now() + 6 * 86400000).toISOString()
+  });
+  upper.account.overage = 'unlimited';
+  const lower = convert('lower', text => text.toLowerCase(), {
+    reset: new Date(Date.now() + 600000).toISOString()
+  });
+  const route = { strategy: 'fixed', models: ['upper', 'lower/text'] };
+  const { app, post } = gateway(t, { providers: [lower, upper], route });
+  const report = await app.inject({ url: '/v1/usage', headers });
+  assert.deepEqual(report.json().route, ['upper/text', 'lower/text']);
+  assert.equal((await post({ model, messages })).headers['x-gezellig-model'], 'upper/text');
+  assert.equal((await post({ model, messages })).headers['x-gezellig-model'], 'lower/text');
 });
 
 test('a fixed route skips text-only models for tools and pins an outstanding tool result', async t => {

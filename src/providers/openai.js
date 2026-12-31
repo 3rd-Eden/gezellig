@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as z from 'zod/mini';
 import { GatewayError } from '../errors.js';
 import { agentTurns } from './agent.js';
+import { compatibleClient } from './compatible.js';
 import { accountCatalog } from './interface.js';
 
 const models = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'];
@@ -90,7 +91,7 @@ export function createOpenAI({ store, fetch: fetchImpl = globalThis.fetch, ...op
       expires = Date.now() + 15000;
       snapshot = (async function checkModels() {
         try {
-          const client = await platformClient(record.apiKey, fetchImpl);
+          const client = await compatibleClient(baseURL, record.apiKey, fetchImpl);
           const found = new Set();
           const lookup = AbortSignal.any([
             lifetime.signal,
@@ -355,39 +356,6 @@ function parseExpiry(value) {
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
-async function platformClient(apiKey, fetchImpl) {
-  const { default: OpenAI } = await import('openai');
-
-  return new OpenAI({
-    apiKey,
-    adminAPIKey: null,
-    organization: null,
-    project: null,
-    webhookSecret: null,
-    baseURL,
-    maxRetries: 0,
-    logLevel: 'off',
-    fetch: async (url, init) => {
-      const target = new URL(url);
-      if (target.origin !== 'https://api.openai.com' || !target.pathname.startsWith('/v1/')) {
-        throw new Error('Invalid Platform endpoint.');
-      }
-      // Only the SDK's request body and explicitly chosen credential cross this boundary.
-      return fetchImpl(url, {
-        method: init.method,
-        body: init.body,
-        signal: init.signal,
-        redirect: 'error',
-        headers: {
-          authorization: 'Bearer ' + apiKey,
-          'content-type': 'application/json',
-          accept: new Headers(init.headers).get('accept') || 'application/json'
-        }
-      });
-    }
-  });
-}
-
 /** A local allowance or opt-in check stopped the request before generation. */
 export class PlatformPreflightError extends GatewayError {}
 
@@ -555,7 +523,7 @@ async function platformTurn(store, fetchImpl, {
         status: 409, code: 'platform_grant_changed'
       });
     }
-    const client = await platformClient(record.apiKey, fetchImpl);
+    const client = await compatibleClient(baseURL, record.apiKey, fetchImpl);
     const request = {
       model,
       input,

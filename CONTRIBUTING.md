@@ -49,11 +49,15 @@ To test payment refusal separately, follow the setup in `checks/platform-local.m
 node --test checks/platform-rejection.mjs
 ```
 
-## Check signed-in subscriptions
+## Check signed-in subscriptions and free providers
 
-These optional checks send prompts over the network and spend subscription allowance. Check your provider’s overage settings first. Extra charges can apply.
+`npm test` checks help and disabled requests for every registered provider. These checks need no sign-in.
 
-Run `npm run test:live` to check available signed-in subscriptions. Use `npm run test:live -- codex` to restrict the check to Codex.
+Run `npm run test:live` to check enabled subscriptions and free providers through the CLI in this checkout. Use `npm run test:live -- codex` to check only Codex. The same check verifies the model ID, its catalog description and the reply to a text prompt or tool result. A skipped account remains unverified.
+
+Kimi, GroqCloud, Cloudflare, Zro, Vercel and Puter require an explicit name such as `npm run test:live -- groq`. The check excludes Bailian, OpenAI Platform, Cursor SDK and relays.
+
+These optional checks send prompts over the network and spend allowance. Check your provider’s overage settings first. Extra charges can apply. See [free models](USAGE.md#free-models), [coding plans](USAGE.md#coding-plans) and [other accounts](USAGE.md#accounts-you-select-by-name) for setup, billing and data policies.
 
 To check the launchers end to end, put Claude Code (`claude`), Grok Build (`grok`) and OpenCode (`opencode`) on your path. Gezellig includes Codex. Run `npm run test:clients` for the ChatGPT subscription or `npm run test:clients -- grok` for the Grok subscription.
 

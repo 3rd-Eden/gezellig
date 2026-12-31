@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Storage } from 'cli-storage';
+import { workspace } from '../checks/workspace.mjs';
 import { main, nodeVersionOk } from '../src/bin.js';
 import { HOSTS_BEGIN, hostsBlock } from '../src/hosts.js';
 import { createCursor } from '../src/providers/cursor.js';
@@ -207,12 +208,9 @@ test('gezellig cursor key configures doctor, serve, and the provider', async () 
   }
 });
 
-test('doctor points at gezellig cursor key when the record is missing', async () => {
-  const doctor = io({
-    env: {},
-    store: memoryStore(),
-    providers: [createCursor({ sdk: fakeSdk(), env: {}, store: memoryStore() })]
-  });
+test('doctor points at gezellig cursor key when the record is missing', async function missingKey(t) {
+  const { env, store } = await workspace(t);
+  const doctor = io({ env, store, providers: [createCursor({ sdk: fakeSdk(), env, store })] });
   const code = await main(['node', 'gezellig', 'doctor'], doctor);
   assert.equal(code, 1);
   const text = doctor.stdoutRef.text();
@@ -330,39 +328,35 @@ test('omitting the key on a terminal prints usage and does not read stdin', asyn
   assert.equal(stderr.text().includes('typed-secret'), false);
 });
 
-test('key commands come only from registered providers', async () => {
-  const hidden = io({ providers: [], env: {}, store: memoryStore() });
+test('key commands come only from registered providers', async function registeredKeys(t) {
+  const { env, store } = await workspace(t);
+  const hidden = io({ providers: [], env, store });
   assert.equal(await main(['node', 'gezellig', '--help'], hidden), 0);
   assert.equal(/gezellig cursor key/.test(hidden.stdoutRef.text()), false);
   assert.equal(/Save a Cursor API key/.test(hidden.stdoutRef.text()), false);
 
-  const rejected = io({ providers: [], env: {}, store: memoryStore() });
+  const rejected = io({ providers: [], env, store });
   assert.equal(await main(['node', 'gezellig', 'cursor', 'key', 'secret'], rejected), 1);
   assert.match(rejected.stderrRef.text(), /Unknown command: cursor/);
 
-  const saved = [];
   const stdout = capture();
   const stderr = capture();
   const code = await main(['node', 'gezellig', 'acme', 'key', 'sekret'], {
     providers: [{ name: 'acme', label: 'Acme', acceptsKey: true }],
-    store: {
-      async set(key, value) {
-        saved.push({ key, value });
-      }
-    },
+    store,
     stdout,
     stderr,
-    env: {}
+    env
   });
   assert.equal(code, 0);
-  assert.deepEqual(saved, [{ key: 'acme', value: { apiKey: 'sekret' } }]);
+  assert.deepEqual(await store.get('acme'), { apiKey: 'sekret' });
   assert.equal(stdout.text().includes('sekret'), false);
   assert.equal(stderr.text().includes('sekret'), false);
 
   const acmeHelp = io({
     providers: [{ name: 'acme', label: 'Acme', acceptsKey: true }],
-    env: {},
-    store: memoryStore()
+    env,
+    store
   });
   assert.equal(await main(['node', 'gezellig', '--help'], acmeHelp), 0);
   assert.match(acmeHelp.stdoutRef.text(), /Save the Acme API key/);
@@ -372,8 +366,8 @@ test('key commands come only from registered providers', async () => {
 
   const plain = io({
     providers: [{ name: 'plain', label: 'Plain', acceptsKey: false }],
-    env: {},
-    store: memoryStore()
+    env,
+    store
   });
   assert.equal(await main(['node', 'gezellig', '--help'], plain), 0);
   assert.equal(/Save the Plain API key/.test(plain.stdoutRef.text()), false);

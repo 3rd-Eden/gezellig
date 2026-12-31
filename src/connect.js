@@ -1,10 +1,13 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { launch, subscriptionEnvironment } from './launch.js';
+import { INFER_TIMEOUT_MS } from './constants.js';
+import { GatewayError } from './errors.js';
 import { benchmarks, modelDescription, modelDetails } from './model-description.js';
 import { codexCli } from './providers/codex.js';
 
@@ -102,7 +105,7 @@ export function snippets(url, model, authenticated, catalog) {
 }
 
 /** Build a Responses model catalog for the CLI or desktop app. */
-export async function codexCatalog(catalog, env, descriptions, board) {
+export async function codexCatalog(catalog, env, descriptions = new Map(), board) {
   const { stdout } = await exec(process.execPath, [codexCli(), 'debug', 'models', '--bundled'], {
     env: subscriptionEnvironment(env),
     timeout: 10000,
@@ -168,29 +171,106 @@ export async function installCodex(profile, model, env, description, store) {
   return { path, catalog, created: true };
 }
 
-/** Start a client with session-only settings. Pass its exit code back to the shell. */
-export async function runClient({ client, model, modelFlag, catalog, descriptions, store, url, token, args, env, npmPackage }) {
+/** Start a client with session-only settings. Return its exit code or the final assignment reply. */
+export async function runClient({ client, model, modelFlag, catalog, descriptions, store, url, token, args, env, npmPackage, assignment }) {
   const environment = { ...env, GEZELLIG_TOKEN: token };
   for (const name of Object.keys(environment)) {
     if (/^(OPENAI_|CURSOR_|LITELLM_|CODEX_API_|ANTHROPIC_API_KEY)/.test(name)) delete environment[name];
   }
   let executable = client;
   let directory;
+  let job;
   const temporary = [];
   try {
     if (client === 'codex') {
       directory = await mkdtemp(join(tmpdir(), 'gezellig-client-'));
+      if (assignment) Object.assign(environment, { HOME: directory, CODEX_HOME: directory });
       const path = join(directory, 'models.json');
       const board = await benchmarks(catalog, store, env);
-      await writeFile(path, await codexCatalog(catalog, env, descriptions, board), create);
+      const metadata = await codexCatalog(catalog, assignment ? environment : env, descriptions, board);
+      await writeFile(path, metadata, create);
       // The app server reads the model from config and ignores the TUI's --model option.
       const server = args.includes('app-server');
       const settings = [
         'model_catalog_json = ' + JSON.stringify(path),
         ...codexSettings(url, server ? model : undefined, true)
       ];
+      if (assignment) {
+        const { inputs, task, signal, workspace } = assignment;
+        args = [
+          'exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--no-subagents',
+          '--no-read-memories', '--web-search', 'disabled', '--disable', 'shell_tool', '--disable', 'plugins',
+          '--disable', 'apps', '-'
+        ];
+        const allowed = new Set();
+        for (const file of inputs) {
+          if (file.writable) allowed.add(join(workspace, file.path));
+        }
+        const grants = ['":minimal" = "read"'];
+        if (workspace) grants.push(JSON.stringify(workspace) + ' = "write"');
+        if (workspace && process.platform === 'linux') {
+          // Bubblewrap re-executes the native client inside the minimal filesystem.
+          const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+          const binary = createRequire(codexCli()).resolve(
+            '@openai/codex-linux-' + process.arch + '/vendor/' + arch + '-unknown-linux-musl/bin/codex'
+          );
+          grants.push(JSON.stringify(binary) + ' = "read"');
+        }
+        settings.push(
+          // Only the coordinator can supply project instructions to this worker.
+          'project_doc_max_bytes = 0',
+          'approval_policy = "never"', 'default_permissions = "assignment"',
+          'permissions.assignment.filesystem = { ' + grants.join(', ') + ' }',
+          'permissions.assignment.network.enabled = false'
+        );
+        const timeout = AbortSignal.timeout(INFER_TIMEOUT_MS);
+        job = {
+          failed: false,
+          completed: false,
+          cwd: workspace ?? directory,
+          signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+          input: [
+            'You are the delegated worker. Do not delegate, run commands, commit or publish.',
+            'Use only supplied files. Use apply_patch to add or update writable files at their exact relative paths.',
+            'Report the result and any incomplete work. The coordinator will verify it.',
+            JSON.stringify(inputs), task
+          ].join('\n'),
+          // The client can finish normally after a denied patch. Check each edit event.
+          onLine(line) {
+            let event;
+            try {
+              event = JSON.parse(line);
+            } catch {
+              job.failed = true;
+
+              return;
+            }
+            if (event?.type === 'turn.completed') job.completed = true;
+            if (event?.type !== 'item.completed') return;
+            const item = event.item;
+            if (item?.type === 'agent_message') job.reply = item.text;
+            if (item?.type === 'tool_call') job.failed = true;
+            if (item?.type === 'file_change') {
+              const edits = item.changes;
+              if (item.status !== 'completed' || !Array.isArray(edits) || !edits.length ||
+                  edits.some(edit => !allowed.has(edit.path) || edit.kind === 'delete')) job.failed = true;
+            }
+          }
+        };
+      }
       const options = settings.flatMap(setting => ['-c', setting]);
       executable = process.execPath;
+      if (process.platform === 'linux' && assignment?.workspace) {
+        // Some containers block the namespaces used by Codex. Check before sending any task data.
+        await exec(executable, [codexCli(), 'sandbox', '-P', 'assignment', ...options, '--', '/bin/true'], {
+          cwd: job.cwd, env: subscriptionEnvironment(environment), signal: job.signal, timeout: 10000
+        }).catch(function blocked() {
+          job.signal.throwIfAborted();
+          throw new GatewayError('The Codex file sandbox is unavailable. Use a Linux host with bubblewrap support.', {
+            code: 'sandbox_unavailable'
+          });
+        });
+      }
       if (!server && !modelFlag) options.push('--model', model);
       // A shared daemon can outlive the private endpoint and its token.
       if (!args.includes('--no-daemon')) options.unshift('--no-daemon');
@@ -267,7 +347,12 @@ export async function runClient({ client, model, modelFlag, catalog, description
       environment.OPENCODE_CONFIG_CONTENT = snippets(url, model, true, catalog).opencode;
     } else throw new Error('Choose codex, claude, grok or opencode.');
 
-    return await launch(executable, args, environment, npmPackage);
+    const code = await launch(executable, args, environment, npmPackage, job);
+    if (!job) return code;
+    job.signal.throwIfAborted();
+    if (code !== 0 || !job.completed || job.failed) throw Error('The assignment client failed.');
+
+    return job.reply?.trim();
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
     // Release config.toml last so a new client can use the profile safely.
