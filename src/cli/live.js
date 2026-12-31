@@ -1,18 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { HOSTNAME } from '../constants.js';
+import { readyForPrompt } from '../providers/interface.js';
 
 /**
- * Check each selected subscription through the same HTTP handlers as an editor.
+ * Check each selected allowance through the same HTTP handlers as an editor.
  * The marker is available only in the tool result when tools are supported.
  */
-export async function verifyAccounts({ app, enabled, names, token, output, writeErr }) {
-  const subscriptions = enabled.filter(item => item.billing === 'subscription');
-  if (names.some(name => !subscriptions.some(provider => provider.name === name))) {
-    writeErr('Choose an enabled subscription. Run gezellig providers. No prompts were sent.');
-
-    return 1;
-  }
-
+export async function verifyAccounts({ app, enabled, token, output, cli }) {
   const { providers, route } = await app.gezellig.usage();
   const results = [];
   const headers = { host: HOSTNAME };
@@ -27,17 +21,17 @@ export async function verifyAccounts({ app, enabled, names, token, output, write
     return body;
   }
 
+  let catalog;
   for (const account of providers) {
     const { name, models, tools } = account;
-    if (account.billing !== 'subscription' || (names.length && !names.includes(name))) continue;
-    if (!account.available || !models?.length) {
+    if (!readyForPrompt(account) || !models?.length) {
       const detail =
         account.error ||
         (account.available === false
           ? 'No allowance left.'
           : account.configured
             ? 'Unknown allowance or no models.'
-            : 'Sign in with gezellig ' + name + ' login.');
+            : account.detail || enabled.find(item => item.name === name)?.setup);
       results.push({ name, status: 'skip', detail });
       continue;
     }
@@ -47,6 +41,9 @@ export async function verifyAccounts({ app, enabled, names, token, output, write
       name + '/' + models[0];
     const marker = 'marker-' + randomUUID().slice(0, 8);
     try {
+      catalog ??= (await app.inject({ url: '/v1/models', headers })).json().data;
+      const listed = catalog?.find(item => item.id === model && item.owned_by === name);
+      if (!listed?.description) throw new Error('The model is not listed with a description.');
       let text;
       if (tools) {
         const request = {
@@ -94,7 +91,8 @@ export async function verifyAccounts({ app, enabled, names, token, output, write
 
   const ok = results.some(item => item.status === 'ok') && !results.some(item => item.status === 'fail');
   const lines = results.map(item => [item.status.padEnd(5), item.model || item.name, item.detail].join('  '));
-  output({ ok, results }, lines.join('\n') || 'No enabled subscriptions. Run gezellig setup.');
+  const text = lines.join('\n') || 'No enabled subscriptions or free providers. Run gezellig providers.';
+  output({ ok, results }, text.replaceAll('gezellig ', `${cli} `));
 
   return ok ? 0 : 1;
 }

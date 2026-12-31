@@ -387,7 +387,7 @@ export function createServer({
     const candidates = automatic
       ? await Promise.all(choices.map(id => resolveModel(id, enabled)))
       : [resolved];
-    const { events, target, scope, billing, resumed } = await startTurn(
+    const { events, target, scope, billing, nativeLimit, resumed } = await startTurn(
       routes,
       candidates,
       parsed,
@@ -395,7 +395,6 @@ export function createServer({
       automatic,
       previous
     );
-    const nativeLimit = billing === 'platform';
     log('selected %s for %s (%s, %s)', encodeURI(target), path, billing, resumed ? 'tool result' : 'new turn');
     reply.header('x-gezellig-model', encodeURI(target));
 

@@ -1,5 +1,6 @@
 import { percentLeft, windowLabel } from '../model-description.js';
 import { providerLabel } from './help.js';
+import { usesSignIn } from '../providers/interface.js';
 import { AUTO, changeSelection, discoverSubscriptions, readRoute, selection } from '../providers/registry.js';
 import { splitModel } from '../server.js';
 
@@ -13,8 +14,14 @@ export async function configureRoute({
   registered,
   enabled,
   writeErr,
-  output
+  output,
+  route
 }) {
+  if (route && command === 'route' && args.length) {
+    writeErr('Edit auto in the configuration file or remove it before saving a route.');
+
+    return 1;
+  }
   let order;
   let accounts;
   let kept;
@@ -31,7 +38,7 @@ export async function configureRoute({
     const selected = names.length
       ? subscriptions.filter(provider => names.includes(provider.name))
       : setup && !Array.isArray(await store.get('enabled'))
-        ? subscriptions
+        ? subscriptions.filter(usesSignIn)
         : enabled;
     accounts = await discoverSubscriptions(selected);
     const verified = accounts.filter(account => account.model);
@@ -67,7 +74,7 @@ export async function configureRoute({
         true
       );
     const policy = { strategy: 'reset', models: verified.map(item => item.model) };
-    kept = await store.lock('route', async function update(lease) {
+    kept = Boolean(route) || await store.lock('route', async function update(lease) {
       const current = await lease.get();
       if (setup && Array.isArray(current)) return true;
       if (setup && current?.strategy === 'reset' && Array.isArray(current.models)) {
@@ -79,8 +86,9 @@ export async function configureRoute({
 
       return false;
     });
-    order = await readRoute(store, await selection(store, registered, defaults));
-    if (kept) lines.push(`Kept your route. Run ${cli} route auto to choose models again.`);
+    order = await readRoute(store, await selection(store, registered, defaults), route);
+    if (route) lines.push('Kept the route from the configuration file.');
+    else if (kept) lines.push(`Kept your route. Run ${cli} route auto to choose models again.`);
 
     if (order.some(id => verified.some(account => account.available && account.model === id))) {
       lines.push(`Try ${cli} ask gezellig/auto "Hello".`);
@@ -106,7 +114,7 @@ export async function configureRoute({
       }
       await store.set('route', order);
       order = await readRoute(store, enabled);
-    } else order = await readRoute(store, enabled);
+    } else order = await readRoute(store, enabled, route);
   }
   if (order.length) {
     lines.splice(
@@ -127,9 +135,9 @@ export async function configureRoute({
 }
 
 /** Report the next reset and flag provider-controlled overage charges. */
-export function showUsage(report, output, terminal, registered, cli) {
+export function showUsage(report, output, terminal, registered, cli, filtered, route) {
   const lines = [];
-  if (report.route.length) {
+  if (!filtered && report.route.length) {
     const policy = report.strategy === 'reset' ? 'earliest reset first' : 'fixed order';
     lines.push(
       AUTO + ' (' + policy + ')',
@@ -138,15 +146,14 @@ export function showUsage(report, output, terminal, registered, cli) {
     );
   }
   for (const account of report.providers) {
-    const status =
-      account.error ||
-      (!account.configured ? account.detail || 'setup needed' : account.detail || account.billing);
+    const status = account.error || account.plan || account.detail || (account.configured ? '' : 'setup needed');
+    const label = providerLabel(registered.find(provider => provider.name === account.name) || account);
     if (lines.length) lines.push('');
     lines.push(
       [
-        providerLabel(registered.find(provider => provider.name === account.name) || account).padEnd(16),
+        [label, ...(account.aliases ?? []).map(name => providerLabel({ name }))].join(' / ').padEnd(16),
         account.billing ? '(' + account.billing + ')' : '',
-        status,
+        status.replaceAll('gezellig ', `${cli} `),
         account.available === false ? '(exhausted)' : ''
       ]
         .filter(Boolean)
@@ -188,13 +195,15 @@ export function showUsage(report, output, terminal, registered, cli) {
         '  ' + label.padEnd(8) + bar + balance.padEnd(12) + (reset ? ' resets ' + reset : '')
       );
     }
-    if (account.available === null)
+    if (account.available == null && !account.credit)
       lines.push('  Allowance unknown. Automatic routing will skip this account.');
     const warning = overageWarning(account);
     if (warning) lines.push('  ' + warning);
   }
-  if (!lines.length) lines.push(`No providers enabled. Run ${cli} setup.`);
-  else if (!report.route.length)
+  if (!lines.length) lines.push(`No allowances enabled. Run ${cli} setup.`);
+  else if (!filtered && !report.route.length && route)
+    lines.push('', `No active models on the configured route. Check auto and ${cli} providers.`);
+  else if (!filtered && !report.route.length)
     lines.push('', `No automatic route. Run ${cli} setup or ${cli} help route.`);
   output(report, lines.join('\n'));
 
@@ -203,8 +212,13 @@ export function showUsage(report, output, terminal, registered, cli) {
 
 /** Explain provider settings that can permit extra spending. */
 export function overageWarning(account) {
+  if (account.overage == null) {
+    if (account.available !== true || (account.billing && account.billing !== 'subscription')) return '';
+
+    return 'Paid overage settings are unknown. Check the provider spending limit.';
+  }
   if (account.overage === 'unlimited')
-    return 'Unlimited paid overage is on. Check the provider spending limit.';
+    return 'The provider reports no overage cap. Check your balance and spending settings.';
 
   return account.overage === true || (account.overage && !['disabled', 'off'].includes(account.overage))
     ? 'Paid overage may apply. Check the provider spending limit.'

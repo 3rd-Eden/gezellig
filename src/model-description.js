@@ -58,6 +58,7 @@ const routes = new Map([
 
 /** Name a usage period. Copilot reports monthly requests without a duration. */
 export function windowLabel(minutes, provider) {
+  if (minutes === 43200) return 'monthly';
   if (minutes === 10080) return 'weekly';
   if (Number.isFinite(minutes) && minutes > 0) return minutes / 60 + 'h';
 
@@ -99,7 +100,7 @@ export function modelDetails(id, supplied, board, account) {
     ) {
       balances.push(percentLeft(100 * (remainingUsd / limitUsd)) + ' (local estimate)');
     }
-  } else if (billing === 'subscription') {
+  } else if (billing === 'subscription' || billing === 'account') {
     const windows = modelWindows && Object.hasOwn(modelWindows, model) ? modelWindows[model] : account.windows;
     for (const { remaining, minutes } of windows ?? []) {
       if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100) continue;

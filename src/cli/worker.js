@@ -1,17 +1,14 @@
 import { Storage } from 'cli-storage';
 import { defaultProviders } from '../providers/registry.js';
+import { usesSignIn } from '../providers/interface.js';
 import { createServer } from '../server.js';
 import { resolveClaudeModel } from './desktop-models.js';
 
 // Only the parent CLI has the control key. Desktop clients get a gateway token.
-process.once('message', async function serve({ instance, control, token, port, idle }) {
-  const directory = process.env.GEZELLIG_STORAGE_DIR?.trim();
-  const backend = process.env.GEZELLIG_STORAGE_BACKEND?.trim() || 'file';
-  const store = new Storage(
-    directory ? { namespace: 'gezellig', directory, backend } : { namespace: 'gezellig' }
-  );
-  const providers = defaultProviders({ store }).filter(item => item.billing === 'subscription');
-  const app = createServer({ store, providers, token, allowLoopbackAddress: true });
+process.once('message', async function serve({ instance, control, token, port, idle, route, storage }) {
+  const store = new Storage(storage);
+  const providers = defaultProviders({ store }).filter(usesSignIn);
+  const app = createServer({ store, providers, route, token, allowLoopbackAddress: true });
   app.addHook('preValidation', async function resolveDesktopRoute(request) {
     if (request.routeOptions.url === '/v1/messages' && typeof request.body?.model === 'string') {
       request.body.model = resolveClaudeModel(request.body.model);

@@ -1,10 +1,15 @@
+import { accounts } from './accounts.js';
+import { chatProvider } from './chat.js';
 import { createCodex } from './codex.js';
 import { createCopilot } from './copilot.js';
+import { plans } from './credits.js';
 import { createCursor } from './cursor.js';
+import { free } from './free.js';
 import { createGrok } from './grok.js';
 import { supportsClientTools } from './interface.js';
 import { createLiteLLM } from './litellm.js';
 import { createOpenAI } from './openai.js';
+import { puter } from './puter.js';
 import { createRetail } from './retail.js';
 
 export const AUTO = 'gezellig/auto';
@@ -16,6 +21,7 @@ export function defaultProviders(options = {}) {
     createOpenAI(options),
     createGrok(options),
     createCopilot(options),
+    ...[...free, ...accounts, ...plans, puter].map(spec => chatProvider(spec, options)),
     createCursor({ ...options, sdk: options.sdk ?? (() => import('@cursor/sdk')) }),
     createRetail(options),
     createLiteLLM(options)
@@ -47,17 +53,28 @@ export async function changeSelection(store, defaults, names, enable) {
 export async function readRoute(store, providers, route) {
   const saved = route ?? await store?.get?.('route');
   const reset = saved?.strategy === 'reset';
-  const ids = reset ? saved.models : saved;
+  const ids = reset || saved?.strategy === 'fixed' ? saved.models : saved;
   if (!Array.isArray(ids)) return [];
-  const subscriptions = new Map(providers.filter(item => item.billing === 'subscription')
-    .map(item => [item.name, item]));
+  const subscriptions = new Map();
+  for (const item of providers) {
+    if (item.billing === 'subscription') subscriptions.set(item.name, item);
+  }
   const name = id => id.slice(0, id.indexOf('/'));
-  const order = [...new Set(ids.filter(id => typeof id === 'string' &&
-    id.includes('/') && !id.endsWith('/') && subscriptions.has(name(id))))];
+  // Provider names follow the same verified default model as setup. A full ID stays pinned.
+  const named = [...subscriptions.values()].filter(item => ids.includes(item.name));
+  const defaults = new Map((await discoverSubscriptions(named)).map(item => [item.name, item.model]));
+  const targets = new Set();
+  for (const value of ids) {
+    const id = defaults.get(value) ?? value;
+    if (typeof id === 'string' && id.includes('/') && !id.endsWith('/') && subscriptions.has(name(id)))
+      targets.add(id);
+  }
+  const order = [...targets];
   const platform = providers.find(item => item.name === 'openai' && item.billing === 'platform');
   const afterCodex = order.some(id => name(id) === 'codex') ? await platform?.afterCodex?.() : null;
   if (!reset) {
     if (afterCodex) order.splice(order.findIndex(id => name(id) === 'codex') + 1, 0, afterCodex);
+
     return order;
   }
 
@@ -89,10 +106,11 @@ export async function readRoute(store, providers, route) {
     }
     order.splice(order.indexOf(codex) + 1, 0, afterCodex);
   }
+
   return order;
 }
 
-/** Find signed-in subscriptions without running an inference or reading API keys. */
+/** Check the selected subscriptions without sending a prompt. */
 export async function discoverSubscriptions(providers) {
   return Promise.all(providers.filter(item => item.billing === 'subscription').map(async function discover(provider) {
     const { name, setup } = provider;

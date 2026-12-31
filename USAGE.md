@@ -20,9 +20,27 @@ Setup checks the signed-in subscription without sending a prompt. Check the usag
 
 To check other signed-in subscriptions, run `npx gezellig setup codex grok` or name the providers you want. Setup saves verified providers and a route called `gezellig/auto`. An exhausted account can stay on the route and become available after its reset.
 
-`npx gezellig usage` shows the next model for text and tools, remaining percentages and reset times. Terminal output uses your local time. Use `npx gezellig usage --json` for provider timestamps and the full route.
+## Check remaining allowances
+
+`npx gezellig usage` shows the next model for text and tools, remaining percentages and reset times. Terminal output uses your local time. Use `npx gezellig usage --json` for provider timestamps and the full route. These checks do not send a prompt.
+
+From Gezellig 2.2.0, use `--provider` to check only the named accounts. Repeat the flag or separate provider IDs with commas. Omit the filter to check all enabled allowances.
+
+```sh
+npx gezellig usage
+npx gezellig usage --provider cursor
+npx gezellig usage --provider grok --provider copilot --json
+```
+
+Cursor and Grok Build share one weekly allowance. Either `--provider cursor` or `--provider grok` returns the `grok` row with `cursor` in `aliases`. Selecting both returns it once. Run `npx gezellig providers` to inspect a separate Cursor SDK key.
+
+In JSON, read each entry in `providers`. The `windows[].remaining` value is a percentage. For a request count, use `windows[].requests.remaining` and `windows[].requests.limit` when available. A missing measurement is unknown. A named disabled account has `enabled: false`. A failed check sets `error` on that row and returns exit code 1. You can still read the other rows.
+
+The filter also limits `route` and `next` in the report. Run the command without a filter to see which model the gateway would try first. A budget check leaves your route and spending limits unchanged.
 
 ## Choose accounts
+
+The [free models](#free-models), [coding plans](#coding-plans) and [other named accounts](#accounts-you-select-by-name) below require Gezellig 2.2.0 or later.
 
 | Provider ID | Account or endpoint | Client tools |
 | --- | --- | --- |
@@ -33,8 +51,21 @@ To check other signed-in subscriptions, run `npx gezellig setup codex grok` or n
 | `cursor` | Explicit Cursor SDK key. API charges can apply. | Yes |
 | `litellm` | An enterprise proxy with a virtual key or key helper. | Depends on the proxy |
 | `retail` | An authorized local or configured relay. | Text only |
+| `openrouter` | [OpenRouter Free](#free-models) with a dedicated free-tier key. | Yes |
+| `kilo` | [Kilo Free](#free-models) with no key. Choose the model explicitly. | Yes |
+| `routeway` | [Routeway Free](#free-models) with an API key. Choose the model explicitly. | Yes |
+| `glm` | [Z.ai GLM Coding Plan](#coding-plans) with an international key. | Yes |
+| `minimax` | [MiniMax M Plan](#coding-plans) with an international key. | Yes |
+| `stepfun` | [StepFun Step Plan](#coding-plans) with a personal international key. | Yes |
+| `kimi` | [Kimi Code](#coding-plans) with an international key. Choose the model explicitly. | Yes |
+| `bailian` | [Bailian Token Plan](#coding-plans) in Beijing. Interactive client sessions only. | Yes |
+| `groq` | [GroqCloud](#accounts-you-select-by-name) API key. | Yes |
+| `cloudflare` | [Cloudflare Workers AI](#accounts-you-select-by-name) account ID and API token. | Yes |
+| `zro` | [Zro](#accounts-you-select-by-name) API key. | Yes |
+| `vercel` | [Vercel AI Gateway](#accounts-you-select-by-name) API key. | Yes |
+| `puter` | [Puter](#accounts-you-select-by-name) account credits and a dashboard token. | Yes |
 
-Use `grok/` model IDs for the shared personal Cursor and Grok allowance. The `cursor/` prefix always selects the SDK key. A shared allowance counts once. Automatic routes accept only the three subscription providers.
+Use `grok/` model IDs for the shared personal Cursor and Grok allowance. The `cursor/` prefix always selects the SDK key. A shared allowance counts once. Automatic routes can use verified allowances from Codex, Grok, Copilot, OpenRouter Free, GLM, MiniMax and StepFun.
 
 If sign-in is missing, enable the provider to see its command. For example, to add Codex, run the following commands.
 
@@ -52,7 +83,7 @@ Use the same sequence with `grok` or `copilot`. Complete sign-in in the provider
 - `npx gezellig setup codex grok` checks just those two accounts and adds verified models to an existing automatic route. After an explicit provider selection, plain `setup` checks only enabled subscriptions. It preserves a manual route, including a cleared route.
 - `npx gezellig models` lists complete model IDs and short descriptions. Copy the full ID, including any slashes in the upstream name. For scripts, use `npx gezellig models --json` and read `models[].id` and `models[].description`. A model can be listed while its account is exhausted.
 - `npx gezellig doctor` checks the runtime, hostname, storage and model catalogs. This sends no inference prompts. A configured enterprise helper can run during model discovery.
-- `npx gezellig doctor --live` spends some allowance to test each available subscription. Add names such as `npx gezellig doctor --live grok codex` to choose accounts. A tool check gives the model a random word through a local tool and checks its reply. A text check asks for the word directly. The command skips unverified or exhausted accounts and excludes keys and relays. It succeeds if at least one check passes and none fail.
+- `npx gezellig doctor --live` checks one listed model per enabled subscription or free provider. Add names such as `npx gezellig doctor --live grok codex` to choose accounts. A tool check gives the model a random word through a local tool and checks its reply. A text check asks for the word directly. The command skips unverified or exhausted subscriptions. It tests Kimi and the other named accounts only if you name them explicitly. **These checks can incur charges.** It excludes Bailian, OpenAI Platform, Cursor SDK and relays. It succeeds if at least one check passes and none fail.
 
 ### Check the remaining budget
 
@@ -68,6 +99,50 @@ When you load a supported catalog, Gezellig checks the [public Harbor leaderboar
 
 If the check fails, Gezellig keeps the last complete results or uses the copy in the package. It can try again after an hour. Set `GEZELLIG_BENCHMARKS=offline` to prevent leaderboard requests. Use `npx gezellig models --json` to read the source URL, date checked, agent, effort and percentage in `models[].benchmarks`. Models without a matching result omit this field.
 
+## Free models
+
+Each of these providers lists named `:free` models with zero prices and tool support. Use the complete ID from `npx gezellig models`, including `:free`. Gezellig refuses paid variants. **Keep private code and data out of these requests.** Free endpoints may retain prompts or use them for training.
+
+**Kilo Free** needs no key. Run `npx gezellig enable kilo`, then `npx gezellig models`. Choose Kilo only with an explicit model ID. For example, if the model is listed, try `npx gezellig ask kilo/liquid/lfm-3-1.7b:free "Hello"`. [Kilo limits anonymous requests by IP address](https://kilo.ai/docs/gateway/usage-and-billing). It does not report the remaining balance, so Gezellig keeps it off automatic routes.
+
+**OpenRouter Free** requires a dedicated free-tier inference key. Disable paid add-ons and external provider keys in OpenRouter first. [Paid add-ons can incur charges on free models](https://openrouter.ai/docs/guides/routing/model-variants/free). Run `npx gezellig enable openrouter`, then `npx gezellig openrouter key`. Use the masked prompt or pipe the key with `--stdin`. Gezellig reads only the stored key. It checks [the daily request count](https://openrouter.ai/docs/api_reference/limits) and your account's model catalog. Unknown or exhausted allowances block inference. To include a verified model in your automatic route, run `npx gezellig setup openrouter`.
+
+**[Routeway Free](https://docs.routeway.ai/getting-started/introduction)** requires a key. Run `npx gezellig enable routeway`, then `npx gezellig routeway key`. Choose a listed model such as `routeway/gemma-4-26b-a4b-it-chimerax:free`. Removing `:free` makes the ID invalid. Routeway stays off automatic routes.
+
+## Coding plans
+
+Enable one provider and save its plan key. Enter the key at the masked prompt or pipe it with `--stdin`. Use a dedicated plan key. Gezellig ignores keys from the environment for these providers.
+
+```sh
+npx gezellig enable glm
+npx gezellig glm key
+npx gezellig usage
+npx gezellig models
+```
+
+To add a verified GLM allowance to your route, run `npx gezellig setup glm`. Replace `glm` in these commands with `minimax` or `stepfun` for the other plans below. Gezellig checks the allowance before each request, including after a tool result. Missing or exhausted allowances block the request.
+
+- **[GLM](https://docs.z.ai/devpack/overview)** uses the international Z.ai coding endpoint. Both the five-hour and weekly limits apply.
+- **[MiniMax](https://platform.minimax.io/docs/m-plan/usage-rules)** checks the weekly allowance for `minimax/MiniMax-M4`. A turn that exceeds the allowance can use purchased credits.
+- **[StepFun](https://platform.stepfun.ai/docs/en/step-plan/overview)** requires a personal plan with a single subscription balance. Gezellig stops if the report includes extra credit packs or other quota windows.
+
+The next two plans require an explicit model. They cannot join a route.
+
+- **[Kimi Code](https://www.kimi.com/en/help/kimi-code/models)** uses an international Kimi Code key. Disable [Extra Usage](https://www.kimi.com/en/help/membership/membership-extra-usage) first to prevent overage charges. Run `npx gezellig enable kimi`, then `npx gezellig kimi key`. Choose an ID such as `kimi/k3.2-flash` from `npx gezellig models`. The remaining allowance is unknown.
+- **[Bailian Token Plan](https://www.alibabacloud.com/help/en/model-studio/token-plan-permissions-and-usage)** permits interactive coding and agent sessions only. Run `npx gezellig enable bailian`, then `npx gezellig bailian key` with a Beijing Token Plan key that starts with `sk-sp-`. Start a private session from a terminal with `npx gezellig run codex bailian/qwen4-max`. The local model list does not verify the key. Gezellig blocks forwarded client arguments, scripts, `ask`, `connect`, `serve` and live checks for this plan. Personal plan prompts can be used for training.
+
+## Accounts you select by name
+
+**Check the account and its billing settings before sending a prompt.** Gezellig cannot confirm free access for these providers. It keeps them off automatic routes. A catalog entry does not guarantee an included request. A named live check such as `npx gezellig doctor --live groq` can spend account credits or incur charges.
+
+For example, run `npx gezellig enable groq`, then `npx gezellig groq key`. Use the masked prompt or pipe the key with `--stdin`. Run `npx gezellig models` and choose a full ID such as `groq/openai/gpt-oss-20b`. Use the same steps with `zro` and `vercel`. Cloudflare and Puter require the credentials described below.
+
+- **[GroqCloud](https://console.groq.com/docs/rate-limits)** uses GPT-OSS models. Use a Free plan organization to avoid API charges. The provider ID is `groq`. The `grok` ID selects Grok Build.
+- **[Zro](https://zro.moonmath.ai/pricing)** offers DeepSeek V4.1 Flash. Free prompts can be retained. Paid balances can be spent.
+- **[Vercel AI Gateway](https://vercel.com/docs/ai-gateway/pricing)** lists selected models with zero input and output prices. Check account add-ons and data policies.
+- **[Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/)** needs an account ID and a token for Workers AI. Run `npx gezellig enable cloudflare`, then `npx gezellig cloudflare key <account-id>`. Replace the placeholder with your 32-character account ID and enter the token at the prompt. Workers Paid bills excess usage.
+- **[Puter](https://docs.puter.com/rate-limits-and-quotas/)** uses its Node.js SDK. Create an [API token in the Puter dashboard](https://developer.puter.com/tutorials/puter-auth-token/). Treat it like a password. Run `npx gezellig enable puter`, then `npx gezellig puter key`. Enter the token at the masked prompt. Check `npx gezellig usage` for remaining monthly credits. If listed, select a model such as `puter/gemini-3.1-flash-lite`. Run `npx gezellig forget puter` to remove the local token.
+
 ## Choose the route
 
 ```sh
@@ -76,13 +151,86 @@ npx gezellig ask gezellig/auto "Reply with the single word gezellig."
 npx gezellig route auto
 ```
 
-`route auto` rebuilds the list from enabled subscriptions. Gezellig tries a verified model with the earliest upcoming reset first. It skips accounts with no confirmed allowance and skips text-only providers when the client needs tools. `route` without arguments shows the order. The order can change as windows reset.
+`route auto` rebuilds the list from enabled subscriptions and verified plans. Gezellig tries a verified model with the earliest upcoming reset first. It skips accounts with no confirmed allowance and skips text-only providers when the client needs tools. `route` without arguments shows the order. The order can change as windows reset.
 
 For a fixed order, pass the full model IDs from `npx gezellig models`. The first model with sufficient access wins. For example, if both IDs are listed, `npx gezellig route codex/gpt-6.3-astra grok/grok-4.7` puts Codex first. Run `npx gezellig route clear` to remove the alias. Explicit model IDs still work. You can change the route or provider selection while the server is running.
 
 **Choose an explicit model when a conversation must stay with one provider.** A new request to `gezellig/auto` can include conversation history and can go to any provider on your route. This also applies to an editor’s background requests. Pending tool results and stored Responses continuations stay with the original model. The gateway does not replay a turn after output begins. Explicit requests never switch providers.
 
 `npx gezellig ask` prints the reply on stdout and the selected model on stderr. It works without a running server. Pipe a prompt with `npx gezellig ask gezellig/auto --stdin`. Use `--json` to include the target, response and reported token counts.
+
+## Run one assignment
+
+**Available with the upcoming Gezellig 2.2.0 release.** After release, use `npm install gezellig` to keep a local copy. To run one unattended task, use `run --stdin` from the project directory. It starts the bundled Codex client with a private gateway. Your selected subscription supplies the model. The command can use allowance and change the named files.
+
+For a small example, put `if (!process.argv[2]) process.exit(2)` in a new `cli.js` file and create a `docs` directory. Only use files you can share with providers on your route.
+
+```sh
+npx gezellig run --stdin --json \
+  --read cli.js \
+  --write docs/errors.md <<'TASK'
+Document the exit code in cli.js.
+Update only docs/errors.md.
+TASK
+```
+
+- Repeat `--read FILE` for each input. A `--write FILE` grant includes the existing contents and permits creation or updates. Omit it for read-only work. Use regular UTF-8 files within the current directory. For a new file, create its parent directory first. Directories, links and Git metadata are excluded.
+- The worker edits private copies. Gezellig checks the named outputs before copying them back. A rejected patch, a deletion or a conflicting local change stops the copy. A disk error during the copy can leave partial edits.
+- On Linux, edits need the [Codex file sandbox](https://learn.chatgpt.com/docs/sandboxing). If the host blocks bubblewrap, Gezellig stops before sending the assignment. Run the task on a host that supports the sandbox or keep the edits local.
+- Gezellig uses the [configured order](#configure-gezellig) or the [saved route](#choose-the-route). It selects the first eligible subscription. Empty automatic routes stay local. The assignment stays with its selected model. There is no Platform fallback.
+- Repeat `--provider ID` to narrow that order. The `cursor` filter means the shared Grok Build allowance. Alternatively, use `--model provider/model` for a specific enabled subscription. With `--optional`, a pinned model must also be on the route.
+- By default Gezellig holds back 0%. With `auto: ['grok', 'codex']`, Grok stays first even at 0.1% remaining. When its allowance runs out, the next assignment can use Codex. Once Grok has allowance again, it comes first again. Time until reset does not affect a fixed order.
+- To keep part of a subscription for other work, set `SUBSCRIPTION_RESERVE` to a percentage or pass `--reserve N` for one assignment. Each applicable allowance must exceed that percentage. For example, `--reserve 5` skips a plan at 5% remaining. The option overrides the environment variable. These settings apply only to `run --stdin`.
+- The worker needs a fixed standard-speed model, verified remaining usage and a future reset. Gezellig checks the allowance before each turn. If overage is possible or the setting is unknown, Gezellig warns you and continues. A turn can cross the limit and concurrent jobs can see the same balance. Set spending limits at the provider to prevent extra charges.
+
+An account can handle an interactive request and still be ineligible for an assignment. For example, [Grok Build fixes standard speed on Plus](https://docs.grok.com/build/agents-window/models-and-pricing). The current CLI cannot confirm that setting on plans with optional Fast mode. [OpenRouter can charge for add-ons](https://openrouter.ai/docs/guides/routing/model-variants/free) even with free tokens. A free request count alone does not confirm that paid extras are off.
+
+With `--json`, read the receipt on stdout. It includes a `warning` field when overage is possible or unknown. Without `--json`, the command prints the reply or reason on stdout and any warning and the successful model ID on stderr. The worker has no shell. Run checks locally.
+
+| Exit | Status | What to do |
+| --- | --- | --- |
+| 0 | `completed` | Check `provider`, `model` and `reply`. Inspect the diff and verify the result. |
+| 1 | `skipped` | Read `reason`. No eligible subscription received the task. |
+| 2 | `failed` | Check `reason` and any partial edits before retrying. |
+
+## Configure Gezellig
+
+From Gezellig 2.2.0, save the [example configuration](examples/gezellig.config.js) at `~/.config/gezellig/gezellig.config.js`. If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/gezellig/gezellig.config.js`. For example, to use Grok until it runs out, then Codex, then Copilot, save this file.
+
+```js
+export default {
+  auto: ['grok', 'codex', 'copilot']
+};
+```
+
+Each name follows that provider’s verified default model. The names `cursor` and `grok` select the same Grok Build allowance. To pin a model, replace a name with a full ID from `npx gezellig models`, such as `grok/grok-4.7`. An explicit `cursor/<model>` uses the SDK key and cannot join this list.
+
+The list does not enable accounts or sign you in. Run `npx gezellig setup grok codex copilot` for the accounts you want to enable. Check the order with `npx gezellig route` and the next eligible models with `npx gezellig usage`.
+
+- To use the earliest reset among selected accounts, set `auto: { strategy: 'reset', models: ['grok', 'codex'] }`. Use `'fixed'` for list order.
+- To disable automatic routing, set `auto: []`. To use the route saved by the CLI again, omit `auto`. While the file controls the route, `setup` keeps your saved order and `route` rejects changes.
+- Only eligible subscriptions and verified free allowances can join the list. The separate [Platform fallback](#openai-platform-allowance) still requires an explicit opt-in.
+
+**Only load JavaScript you trust.** Gezellig does not run a file from the working directory automatically. To use a project file, run `npx gezellig --config ./gezellig.config.js route`. Put `--config` before a client shortcut, as in `npx gezellig --config ./gezellig.config.js codex`. The flag overrides `GEZELLIG_CONFIG`, which overrides the user file. Use `module.exports = { ... }` in a CommonJS project or select an `.mjs` file.
+
+Each process reads the file at startup. Restart a running gateway or client after edits. For the background gateway, run `npx gezellig stop` with the original storage settings before restarting. The desktop gateway uses only accounts with a provider sign-in.
+
+### Choose where keys are stored
+
+Omit `storage` to keep your current keys and settings. To start a separate encrypted profile, add this property to the exported object. Choose a private directory outside the project.
+
+```js
+export default {
+  auto: ['grok', 'codex'],
+  storage: { directory: './private', backend: 'native' }
+};
+```
+
+Relative paths start at the directory that contains the configuration file. A new directory selects a separate set of keys, enabled providers and saved settings. Gezellig does not move your existing keys or change a provider’s own sign-in. Enter keys through the masked prompt or `--stdin`. Keep secrets out of the JavaScript file.
+
+Gezellig uses `cli-storage`. A directory specified in the file defaults to `native`, which requires the operating system’s credential service. The default store uses `auto`, which can fall back to private, unencrypted files on first use. The `file` backend always uses unencrypted files. An existing store keeps its backend. Run `npx gezellig doctor --json` to see `storage.directory`, `storage.backend` and any warning.
+
+`GEZELLIG_STORAGE_DIR` and `GEZELLIG_STORAGE_BACKEND` override the corresponding file settings. For compatibility, setting only `GEZELLIG_STORAGE_DIR` defaults to `file` when no backend is specified.
 
 ## Start a client
 
@@ -97,7 +245,7 @@ Run one command in the project you want the client to use. Each launcher starts 
 
 **Resume a conversation.** The client saves the conversation. Each launch starts a new gateway. If Codex prints `codex resume <id>` on exit, use `npx gezellig codex resume <id>` with that ID. To choose a Grok session, run `npx gezellig grok sessions list`, then `npx gezellig grok --resume <id>` with the ID from the list. You can list sessions without an active subscription. Check your route before you resume because the client can send earlier messages to the selected provider.
 
-**First launch.** With no saved route, Gezellig checks signed-in subscriptions. If you selected providers earlier, it checks only enabled subscriptions. It picks a verified model with tools from the allowance that resets first. It prints the model on stderr and stays with that model unless you choose another. This leaves your saved settings alone. Codex, Grok Build and OpenCode also list other eligible subscription models.
+**First launch.** With no saved route, Gezellig checks signed-in subscriptions. If you selected providers earlier, it checks only enabled subscriptions. Use `setup` to include a plan key in automatic routing. On first launch, Gezellig picks a verified signed-in model with tools from the allowance that resets first. It prints the model on stderr and stays with that model unless you choose another. This leaves your saved settings alone. Codex, Grok Build and OpenCode also list other eligible subscription models.
 
 **Saved route.** The client starts on `gezellig/auto`. The client name does not select a provider. For example, `npx gezellig codex` can use Grok even when the Codex provider is disabled. A cleared route stays off. Use `npx gezellig route auto` to restore automatic routing.
 
@@ -238,7 +386,7 @@ OpenAI can reject a key or a request after local setup. Check the project and gr
 - **LiteLLM**. Run `npx gezellig enable litellm`, save the URL with `npx gezellig litellm url <baseUrl>` and supply a virtual key with `npx gezellig litellm key --stdin`. You can register a trusted key helper with `npx gezellig litellm helper <path>`. The [helper example](examples/litellm-key.mjs) can create keys and reset spend. Use it only with administrator authorization. A change to a saved proxy URL requires credentials for that destination. Environment overrides take precedence. Check `LITELLM_BASE_URL`, `LITELLM_API_KEY` and `LITELLM_KEY_HELPER` if a saved setting seems to have no effect.
 - **Retail relays**. Run `npx gezellig enable retail` only for an authorized OpenAI-compatible relay. The Pepper sidecar defaults to `http://127.0.0.1:3000/v1`. Set `CHIPOTLE_PEPPER_BASE_URL` to change it or leave that variable empty to disable it. See [the adapter list](src/providers/retail/bots.js) for the other environment variables. A configured address does not prove that the relay is running.
 
-The CLI uses `cli-storage` in the `gezellig` namespace. Run `npx gezellig doctor` to see the selected backend and any storage warning. `GEZELLIG_STORAGE_DIR` creates a separate set of gateway settings and defaults to private, unencrypted files. It does not isolate a provider’s own sign-in. Avoid putting secrets in command arguments, shell history or a project directory.
+The CLI uses `cli-storage` in the `gezellig` namespace. [Choose where keys are stored](#choose-where-keys-are-stored) and run `npx gezellig doctor` to check the backend. Avoid putting secrets in command arguments, shell history or a project directory.
 
 ## Recovery
 

@@ -3,7 +3,7 @@ import { confirm, isCancel, isCI, select } from '@clack/prompts';
 import { discover } from 'discover-ai';
 import { runClient } from '../connect.js';
 import { launch } from '../launch.js';
-import { usage } from '../providers/interface.js';
+import { readyForPrompt, usage, usesAllowance, usesSignIn } from '../providers/interface.js';
 import { AUTO, discoverSubscriptions, readRoute } from '../providers/registry.js';
 import { splitModel } from '../server.js';
 import { desktopApp, launchDesktop } from './desktop.js';
@@ -19,6 +19,7 @@ const packages = {
 export async function launchSession({
   app,
   desktop,
+  settings,
   store,
   cli,
   client,
@@ -79,6 +80,36 @@ export async function launchSession({
   let target = model;
   const catalog = [];
   const descriptions = new Map();
+  const pinned = model === AUTO ? requested : model;
+  const selection = splitModel(pinned);
+  const provider = enabled.find(item => item.name === selection?.name);
+  if (!info && selection && pinned !== AUTO && !provider) {
+    writeErr(`No enabled provider for ${pinned}. Run ${cli} providers.`);
+
+    return 1;
+  }
+  // A named account must never trigger discovery or sign-in for a different account.
+  if (!info && provider && usesAllowance(provider) && !usesSignIn(provider)) {
+    const [account] = await usage([provider]);
+    if (!account.configured) {
+      writeErr((account.error || provider.setup).replaceAll('gezellig ', `${cli} `));
+
+      return 1;
+    }
+    if (
+      !account.models.includes(selection.upstream) ||
+      (account.billing !== 'interactive' && !readyForPrompt(account))
+    ) {
+      writeErr(`No available model for ${pinned}. Check ${cli} usage and ${cli} models.`);
+
+      return 1;
+    }
+    model = pinned;
+    target = pinned;
+    descriptions.set(model, { description: account.descriptions[selection.upstream], account });
+    const warning = overageWarning(account);
+    if (warning) writeErr(warning);
+  }
   if (model === AUTO && !(shortcut && info)) {
     if (firstUse && !enabled.length) {
       writeErr(
@@ -90,19 +121,17 @@ export async function launchSession({
     if (stderr.isTTY) writeErr('Checking subscription allowances…');
     let report = await app.gezellig.usage(client === 'codex');
     if (!firstUse && !report.route.length && !requested) {
-      writeErr(
-        shortcut
-          ? `No active models on your saved route. Check ${cli} providers or run ${cli} route auto.`
-          : `Run ${cli} setup or pass a provider/model ID from ${cli} models.`
-      );
+      if (settings.route) writeErr(`No active models on the configured route. Check auto and ${cli} providers.`);
+      else if (shortcut) writeErr(`No active models on your saved route. Check ${cli} providers or run ${cli} route auto.`);
+      else writeErr(`Run ${cli} setup or pass a provider/model ID from ${cli} models.`);
 
       return 1;
     }
 
-    const ready =
-      firstUse || requested
-        ? report.providers.some(item => item.available && item.tools && item.models?.length)
-        : report.next.tools;
+    const selectable = account =>
+      account.billing === 'subscription' && account.tools && account.models?.length && readyForPrompt(account);
+
+    const ready = firstUse || requested ? report.providers.some(selectable) : report.next.tools;
     const options = [];
     if (shortcut && !ready) {
       for (const provider of enabled) {
@@ -131,7 +160,7 @@ export async function launchSession({
     }
 
     for (const account of report.providers) {
-      if (account.billing !== 'subscription' || !account.available || !account.tools) continue;
+      if (!selectable(account)) continue;
       for (const id of account.models) {
         const full = account.name + '/' + id;
         catalog.push(full);
@@ -139,8 +168,11 @@ export async function launchSession({
       }
     }
 
-    if (desktop && requested && requested !== AUTO && !catalog.includes(requested)) {
-      writeErr(`No available subscription with tools for ${requested}. Check ${cli} usage and ${cli} models.`);
+    if (
+      requested && requested !== AUTO && !catalog.includes(requested) &&
+      (desktop || (provider && usesSignIn(provider)))
+    ) {
+      writeErr(`No available model with tools for ${requested}. Check ${cli} usage and ${cli} models.`);
 
       return 1;
     }
@@ -149,7 +181,7 @@ export async function launchSession({
       model = requested;
       target = requested;
     } else if (firstUse) {
-      const accounts = await discoverSubscriptions(enabled);
+      const accounts = await discoverSubscriptions(enabled.filter(usesSignIn));
       const models = accounts.flatMap(item => (item.available && item.tools ? [item.model] : []));
       if (!models.length) {
         for (const account of accounts) {
@@ -185,13 +217,9 @@ export async function launchSession({
       const warning = account && overageWarning(account);
       if (warning) writeErr(warning);
     }
-  } else if (client === 'codex' && model !== AUTO && !info) {
-    const { name, upstream } = splitModel(model);
-    const provider = enabled.find(item => item.name === name);
-    if (provider?.billing === 'subscription') {
-      const [account] = await usage([provider]);
-      descriptions.set(model, { description: account.descriptions?.[upstream], account });
-    }
+  } else if (client === 'codex' && provider && usesSignIn(provider) && !info) {
+    const [account] = await usage([provider]);
+    descriptions.set(model, { description: account.descriptions?.[selection.upstream], account });
   }
 
   if (desktop || (!info && (!requested || requested === model) && (stderr.isTTY || firstUse))) {
@@ -200,7 +228,7 @@ export async function launchSession({
   }
   const models = [...new Set([model, ...catalog])];
   if (desktop) {
-    await launchDesktop({ client, models, descriptions, bundle, store, env });
+    await launchDesktop({ client, models, descriptions, bundle, store, env, settings });
     if (client === 'claude') writeErr('On first launch, select Continue to use the custom gateway.');
     writeErr(`Check the background gateway with ${cli} status. Stop it with ${cli} stop.`);
 

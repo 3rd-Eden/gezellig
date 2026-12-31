@@ -38,6 +38,7 @@ const files = [
   'assets/gezellig.png',
   'assets/route.gif',
   'assets/editors.webp',
+  'examples/gezellig.config.js',
   'examples/litellm-key.mjs',
   'src/providers/retail/bots.js'
 ];

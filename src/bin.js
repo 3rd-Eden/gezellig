@@ -11,6 +11,8 @@ import {
 } from './cli/help.js';
 import { background } from './cli/background.js';
 import { launchSession } from './cli/clients.js';
+import { configuration } from './cli/config.js';
+import { assignmentPolicy, runAssignment } from './cli/assignment.js';
 import pkg from '../package.json' with { type: 'json' };
 import { HOSTNAME, PORT, PUBLIC_URL } from './constants.js';
 import { installCodex, snippets } from './connect.js';
@@ -18,11 +20,18 @@ import { hostnameStatus, hostsBlock, removeHostsBlock } from './hosts.js';
 import { modelDescription } from './model-description.js';
 import { configureRoute, showUsage } from './cli/routing.js';
 import { verifyAccounts } from './cli/live.js';
-import { supportsClientTools } from './providers/interface.js';
+import { readyForPrompt, supportsClientTools, usesAllowance, usesSignIn } from './providers/interface.js';
 import { AUTO, changeSelection, defaultProviders, selection } from './providers/registry.js';
 import { createServer, listen, splitModel } from './server.js';
 
 const options = {
+  config: { type: 'string' },
+  provider: { type: 'string', multiple: true },
+  model: { type: 'string' },
+  reserve: { type: 'string' },
+  optional: { type: 'boolean' },
+  read: { type: 'string', multiple: true },
+  write: { type: 'string', multiple: true },
   help: { type: 'boolean', short: 'h' },
   remove: { type: 'boolean', short: 'r' },
   json: { type: 'boolean', short: 'j' },
@@ -46,6 +55,8 @@ export async function main(argv = process.argv, io = {}) {
   const writeOut = text => writeLine(stdout, text);
   const writeErr = text => writeLine(stderr, text);
   const input = argv.slice(2).map(String);
+  // Flags after a client shortcut belong to the client, including its own --config.
+  const prefix = input.splice(0, input[0] === '--config' ? 2 : input[0]?.startsWith('--config=') ? 1 : 0);
   const shortcut =
     Object.hasOwn(clientCommands, input[0]) &&
     !(['codex', 'grok'].includes(input[0]) && input[1] === 'login') &&
@@ -74,17 +85,28 @@ export async function main(argv = process.argv, io = {}) {
 
   let parsed;
   let positionals;
-  try {
-    ({ values: parsed, positionals } = parseArgs({ args: input, options, allowPositionals: true }));
-  } catch {
-    writeErr(`Unknown option. Run ${cli} --help. Use -- before a value that starts with a dash.`);
+  let tokens;
+  let assignment = input[0] === 'run' && input.includes('--stdin');
+  function reject(reason, selected) {
+    const json = parsed ? parsed.json : input.includes('--json') || input.includes('-j');
+    if (assignment) writeOut(json ? JSON.stringify({ status: 'failed', ...selected, reason }) : reason);
+    else writeErr(reason);
 
-    return 1;
+    return assignment ? 2 : 1;
+  }
+
+  try {
+    ({ values: parsed, positionals, tokens } = parseArgs({
+      args: [...prefix, ...input], options, allowPositionals: true, tokens: true
+    }));
+  } catch {
+    return reject(`Unknown option. Run ${cli} --help. Use -- before a value that starts with a dash.`);
   }
   const [command, ...args] = positionals;
+  assignment = command === 'run' && parsed.stdin && !parsed.help;
   const hostsOptions = { ...io.hosts, lookup: io.lookup };
   const output = (value, text) => writeOut(parsed.json ? JSON.stringify(value, null, 2) : text);
-  if (parsed.version) {
+  if (parsed.version && !assignment) {
     writeOut(pkg.version);
 
     return 0;
@@ -95,12 +117,15 @@ export async function main(argv = process.argv, io = {}) {
     (parsed.install && command !== 'connect') ||
     (parsed.json && !baseCommands[command]?.flags?.['--json']) ||
     (parsed.live && command !== 'doctor') ||
+    (parsed.provider && command !== 'usage' && !assignment) ||
+    (!assignment && (parsed.model !== undefined || parsed.reserve !== undefined || parsed.optional || parsed.read ||
+      parsed.write || (command === 'run' && parsed.json))) ||
+    (assignment && (args.length || forwarded.length || parsed.version || (parsed.model !== undefined && parsed.provider) ||
+      ['model', 'reserve', 'config'].some(name => tokens.filter(item => item.name === name).length > 1))) ||
     (!parsed.live && command === 'doctor' && args.length) ||
     (args.length && ['providers', 'models', 'usage', 'hosts', 'serve', 'stop', 'status'].includes(command))
   ) {
-    writeErr(`Invalid arguments. Run ${cli} help ${command || ''}.`);
-
-    return 1;
+    return reject(`Invalid arguments. Run ${cli} help ${command || ''}.`);
   }
   if (command === 'hosts' && !parsed.help && !parsed.stdin) {
     if (!parsed.remove) {
@@ -119,47 +144,88 @@ export async function main(argv = process.argv, io = {}) {
     return 0;
   }
 
-  const directory = [io.directory, env.GEZELLIG_STORAGE_DIR]
-    .find(value => typeof value === 'string' && value.trim())
-    ?.trim();
-  const backend =
-    [io.backend, env.GEZELLIG_STORAGE_BACKEND]
-      .find(value => typeof value === 'string' && value.trim())
-      ?.trim() || 'file';
-  const store =
-    io.store ||
-    new Storage(directory ? { namespace: 'gezellig', directory, backend } : { namespace: 'gezellig' });
+  let policy, settings, store;
+  try {
+    if (assignment) policy = assignmentPolicy(parsed, env);
+    settings = await configuration(parsed.config, env, io);
+    store = io.store || new Storage(settings.storage);
+  } catch (error) {
+    if (!assignment) throw error;
+
+    return reject(error.message);
+  }
+  // Interactive plans are confined to one foreground client, without batch commands or forwarded flags.
+  const interactiveModel =
+    command === 'run' && !shortcut && !forwarded.length && args.length === 2 &&
+    (io.stdin ?? process.stdin).isTTY && stdout.isTTY && stderr.isTTY && !env.CI
+      ? args[1]
+      : undefined;
   const providers =
     io.providers ??
     defaultProviders({
       env,
       store,
+      policy,
+      interactiveModel,
+      inspectPlans: !parsed.live && ['providers', 'usage', 'doctor', 'models'].includes(command),
       sdk: io.sdk,
       fetch: io.fetch,
       parkTimeoutMs: io.parkTimeoutMs,
       scratchDir: io.scratchDir
     });
-  // Desktop clients and first-use shortcuts never get a key-based fallback.
-  const firstUse = shortcut && (await store.get('route')) == null;
-  const registered = firstUse || desktop ? providers.filter(item => item.billing === 'subscription') : providers;
+  // Only allowance names can be shared. Full model IDs and key commands stay explicit.
+  const aliases = new Map();
+  for (const provider of providers) {
+    for (const alias of provider.allowanceAliases ?? []) aliases.set(alias, provider.name);
+  }
+  const allowance = name => aliases.get(name) ?? name;
+  if (settings.route) {
+    settings.route.models = [...new Set(settings.route.models.map(allowance))];
+    const names = providers.flatMap(item => item.billing === 'subscription' ? [item.name] : []);
+    if (settings.route.models.some(id => !names.includes(id.split('/')[0]))) {
+      return reject(`Invalid auto entry. Use a provider or full model ID from ${names.join(', ')}.`);
+    }
+  }
+  const requested = parsed.provider && new Set(
+    parsed.provider.flatMap(value => value.split(/\s*,\s*/).map(allowance))
+  );
+  if (requested && [...requested].some(name => !providers.some(item => item.name === name))) {
+    return reject(`Unknown provider. Use --provider with a name from ${cli} providers.`);
+  }
+  // Filter before checking legacy credentials or scoring reset times.
+  const firstUse = shortcut && !settings.route && (await store.get('route')) == null;
+  let registered = providers;
+  if (assignment) {
+    registered = providers.filter(item => item.billing === 'subscription' &&
+      (!requested || requested.has(item.name)) && (!parsed.model || parsed.model.startsWith(item.name + '/')));
+  } else if (command === 'usage') {
+    registered = providers.filter(item => requested ? requested.has(item.name) : !aliases.has(item.name));
+  } else if (desktop || firstUse) registered = providers.filter(desktop ? usesSignIn : usesAllowance);
   const defaults = [];
   for (const provider of registered) {
     if (
-      firstUse ||
+      (firstUse && usesSignIn(provider)) ||
       io.providers ||
       provider.legacy ||
-      (provider.acceptsKey && (await store.status?.(provider.name))?.exists)
+      (provider.acceptsKey && !usesAllowance(provider) && (await store.status?.(provider.name))?.exists)
     ) {
       defaults.push(provider.name);
     }
   }
-  const enabled = await selection(store, registered, defaults);
+  let enabled;
+  try {
+    enabled = await selection(store, registered, defaults);
+  } catch (error) {
+    if (!assignment) throw error;
+
+    return reject(error.message);
+  }
   const configurable = registered.filter(item => item.acceptsKey || item.login);
   const commands = commandTable(configurable.filter(provider => enabled.includes(provider)));
   const specific = command === 'help' ? args[0] : command;
   const provider = configurable.find(item => item.name === specific);
   if (provider && !enabled.includes(provider) && !parsed.help && command !== 'help') {
-    if (!provider.acceptsKey || Array.isArray(await store.get?.('enabled'))) {
+    if (!provider.acceptsKey || usesAllowance(provider) || Array.isArray(await store.get?.('enabled'))) {
       writeErr(`Run ${cli} enable ${provider.name} first.`);
 
       return 1;
@@ -185,7 +251,7 @@ export async function main(argv = process.argv, io = {}) {
     writeOut(renderHelp(stdout, specific, helpCommands, cli));
     if (!specific)
       writeOut(
-        `\nAvailable providers: ${registered.map(item => item.name).join(', ')}\nStart with ${cli} codex, ${cli} claude, ${cli} grok or ${cli} opencode.`
+        `\nAvailable providers: ${registered.map(item => item.name).join(', ')}\nStart with ${cli} codex, ${cli} claude, ${cli} grok or ${cli} opencode.\nUse ${cli} --config <file> <command> for a trusted JavaScript configuration.`
       );
 
     return command || parsed.help ? 0 : 1;
@@ -195,7 +261,7 @@ export async function main(argv = process.argv, io = {}) {
 
     return 1;
   }
-  if (parsed.stdin) {
+  if (parsed.stdin && !assignment) {
     if (
       provider
         ? !provider.acceptsKey ||
@@ -209,7 +275,7 @@ export async function main(argv = process.argv, io = {}) {
     io = { ...io, stdin: io.stdin ?? process.stdin };
   }
   if (parsed.background || command === 'status' || command === 'stop') {
-    const state = await background(store, command, env);
+    const state = await background(store, command, env, settings);
     const message = command === 'stop' ? 'Stopped the background gateway.' : state.url;
     output(state, state.running ? message : 'No background gateway is running.');
 
@@ -218,7 +284,18 @@ export async function main(argv = process.argv, io = {}) {
   if (provider) {
     const readInput = async () =>
       io.stdin == null || io.stdin.isTTY ? undefined : typeof io.stdin === 'string' ? io.stdin : await text(io.stdin);
-    if (provider.name !== 'openai' && (positionals.length > 3 || (parsed.stdin && positionals.length > 2))) {
+    const accountId = provider.accountId && args[0] === 'key' ? args[1] : undefined;
+    if (provider.accountId && (!accountId || !provider.accountId.test(accountId))) {
+      writeErr(`Run ${cli} ${provider.name} key <account-id> with the 32-character account ID.`);
+
+      return 1;
+    }
+    if (provider.acceptsKey && usesAllowance(provider) && args[0] === 'key' && args.length > (accountId ? 2 : 1)) {
+      writeErr('Enter the key at the masked prompt or pipe it with --stdin.');
+
+      return 1;
+    }
+    if (provider.name !== 'openai' && (positionals.length > 3 || (parsed.stdin && !accountId && positionals.length > 2))) {
       writeErr('Supply one value or use --stdin.');
 
       return 1;
@@ -226,7 +303,7 @@ export async function main(argv = process.argv, io = {}) {
     let key;
     if (provider.acceptsKey && args[0] === 'key' && provider.name !== 'openai') {
       const stdin = io.stdin;
-      if (positionals.length > 2) key = positionals[2];
+      if (!accountId && positionals.length > 2) key = positionals[2];
       else if (stdin != null && !stdin.isTTY) key = await readInput();
       else if (!parsed.stdin && (stdin ?? process.stdin).isTTY && stdout.isTTY) {
         const { password, isCancel } = await import('@clack/prompts');
@@ -265,7 +342,8 @@ export async function main(argv = process.argv, io = {}) {
     }
 
     const label = providerLabel(provider);
-    const usage = `Usage: ${cli} ${provider.name} key or ${cli} ${provider.name} key --stdin`;
+    const keyCommand = `${cli} ${provider.name} key` + (provider.accountId ? ' <account-id>' : '');
+    const usage = `Usage: ${keyCommand} or ${keyCommand} --stdin`;
     if (positionals[1] !== 'key') {
       writeErr(usage);
       writeOut(renderHelp(stdout, provider.name, commands, cli));
@@ -278,12 +356,17 @@ export async function main(argv = process.argv, io = {}) {
       return 1;
     }
     const apiKey = String(key).trim();
-    if (!apiKey) {
-      writeErr(`${label} API key is empty.`);
+    if (!apiKey || /[\r\n]/.test(apiKey)) {
+      writeErr(!apiKey ? `${label} API key is empty.` : 'Supply one key on one line.');
 
       return 1;
     }
-    await store.set(provider.name, { apiKey });
+    if (provider.keyPattern && !provider.keyPattern.test(apiKey)) {
+      writeErr(provider.setup.replaceAll('gezellig ', `${cli} `));
+
+      return 1;
+    }
+    await store.set(provider.name, accountId ? { apiKey, accountId } : { apiKey });
     writeOut(`Saved the ${label} API key.`);
 
     return 0;
@@ -333,16 +416,39 @@ export async function main(argv = process.argv, io = {}) {
         : `http://127.0.0.1:${PORT}/v1`
       : undefined;
   const token = command === 'run' ? randomUUID() : env.GEZELLIG_TOKEN;
+  // Limit discovery as well as inference. Unrelated accounts and key helpers must stay idle.
+  const live = parsed.live && enabled.filter(function eligible(item) {
+    if (!usesAllowance(item) || item.billing === 'interactive') return false;
+
+    return args.length ? args.includes(item.name) : item.billing !== 'account';
+  });
+  const excluded = live ? args.find(name => !live.some(item => item.name === name)) : undefined;
+  if (excluded !== undefined) {
+    const plan = enabled.find(item => item.name === excluded && item.billing === 'interactive');
+    const hint = plan
+      ? plan.setup.replaceAll('gezellig ', `${cli} `)
+      : `Choose an enabled subscription, free model or named account. Run ${cli} providers.`;
+    writeErr(hint + ' No prompts were sent.');
+
+    return 1;
+  }
   const app = createServer({
     store,
     env,
-    providers: registered,
+    providers: live || registered,
+    route: settings.route,
     defaults,
     token,
     allowLoopbackAddress: true,
-    codexOnly: command === 'run' && args[0] === 'codex'
+    codexOnly: assignment || (command === 'run' && args[0] === 'codex')
   });
   try {
+    if (assignment) {
+      return await runAssignment({
+        app, settings, store, enabled, token, policy, output, reject, writeErr, options: parsed,
+        stdin: io.stdin ?? process.stdin, signal: io.signal
+      });
+    }
     if (command === 'serve') {
       const url = gateway;
       if (url !== PUBLIC_URL) writeErr(`${HOSTNAME} does not resolve to loopback. Using 127.0.0.1.`);
@@ -366,7 +472,8 @@ export async function main(argv = process.argv, io = {}) {
     }
     if (command === 'setup' || command === 'route') {
       return await configureRoute({
-        command, args, store, defaults, registered, enabled, writeErr, output, cli
+        command, args: command === 'setup' ? args.map(allowance) : args,
+        store, defaults, registered, enabled, writeErr, output, cli, route: settings.route
       });
     }
     if (command === 'ask') {
@@ -392,7 +499,7 @@ export async function main(argv = process.argv, io = {}) {
       });
       const body = result.json();
       if (result.statusCode !== 200 || !body.choices?.[0]?.message) {
-        writeErr(body.error?.message || `No assistant message. Run ${cli} doctor.`);
+        writeErr(body.error?.message?.replaceAll('gezellig ', `${cli} `) || `No assistant message. Run ${cli} doctor.`);
 
         return 1;
       }
@@ -402,9 +509,7 @@ export async function main(argv = process.argv, io = {}) {
 
       return 0;
     }
-    if (command === 'doctor' && parsed.live) {
-      return await verifyAccounts({ app, enabled, names: args, token, output, writeErr });
-    }
+    if (live) return await verifyAccounts({ app, enabled: live, token, output, cli });
     if (command === 'doctor' || command === 'models') {
       const { catalog, states } = await app.gezellig.catalogReport();
       if (command === 'doctor') {
@@ -439,10 +544,11 @@ export async function main(argv = process.argv, io = {}) {
           const count = catalog.filter(item => splitModel(item.id)?.name === state.name).length;
           const status = state.configured && provider.status ? await provider.status() : null;
           state.models = count;
-          state.ready = count > 0 && (!status || status.available === true);
+          state.ready = count > 0 && (!status || readyForPrompt(status, provider.billing));
           if (state.ready) ready++;
           if (status) state.available = status.available;
-          const skipped = count > 0 && status?.available === false;
+          const exhausted = count > 0 && status?.available === false;
+          const skipped = exhausted || (state.configured && provider.billing === 'interactive');
           const detail =
             state.error ||
             (!state.configured
@@ -450,7 +556,7 @@ export async function main(argv = process.argv, io = {}) {
               : [
                   `${count} model${count === 1 ? '' : 's'}`,
                   status?.detail,
-                  skipped ? 'exhausted' : status?.available === null ? 'quota unknown' : ''
+                  exhausted ? 'exhausted' : status?.available === null ? 'quota unknown' : ''
                 ]
                   .filter(Boolean)
                   .join(', '));
@@ -466,7 +572,7 @@ export async function main(argv = process.argv, io = {}) {
         const checks = lines.map(([name, ok, detail]) =>
           name ? `${name.padEnd(10)} ${ok === null ? 'skip' : ok ? 'ok  ' : 'fail'}  ${detail}` : detail
         );
-        output({ ok, checks, providers: states }, checks.join('\n'));
+        output({ ok, checks, providers: states, storage }, checks.join('\n'));
 
         return ok ? 0 : 1;
       }
@@ -485,7 +591,8 @@ export async function main(argv = process.argv, io = {}) {
         ? args.shift()
         : undefined;
       if ((launching && !client) || (launching && args.length > 1)) {
-        writeErr(`Usage: ${cli} run <${Object.keys(clientCommands).join('|')}> [provider/model] [-- client arguments]`);
+        writeErr(`Usage: ${cli} run <${Object.keys(clientCommands).join('|')}> [provider/model] [-- client arguments]\n` +
+          `       ${cli} run --stdin [--json] [--optional] [--model provider/model]`);
 
         return 1;
       }
@@ -512,6 +619,12 @@ export async function main(argv = process.argv, io = {}) {
 
           return 1;
         }
+        if (account.billing === 'interactive' &&
+            (interactiveModel !== args[0] || !(await account.list()).some(entry => entry.id === args[0]))) {
+          writeErr(account.setup.replaceAll('gezellig ', `${cli} `));
+
+          return 1;
+        }
         if (client === 'codex' && account.billing === 'platform') {
           writeErr('Codex cannot use the OpenAI Platform allowance. Choose an available subscription model.');
 
@@ -527,6 +640,7 @@ export async function main(argv = process.argv, io = {}) {
         return await launchSession({
           app,
           desktop,
+          settings,
           store,
           cli,
           client,
@@ -545,7 +659,7 @@ export async function main(argv = process.argv, io = {}) {
       const report = await app.gezellig.usage();
       const codexReport = client === 'codex' || !client ? await app.gezellig.usage(true) : null;
       let model = args[0] || (report.route.length ? AUTO : undefined);
-      if (!model) {
+      if (!model && !settings.route) {
         const account = report.providers.find(
           item =>
             item.billing === 'subscription' &&
@@ -626,7 +740,16 @@ export async function main(argv = process.argv, io = {}) {
       return 0;
     }
     const report = await app.gezellig.usage();
-    if (command === 'usage') return showUsage(report, output, stdout.isTTY, registered, cli);
+    if (command === 'usage') {
+      if (requested) {
+        report.providers = registered.map(item => report.providers.find(account => account.name === item.name) ?? {
+          name: item.name, aliases: item.allowanceAliases, billing: item.billing, configured: false, enabled: false,
+          detail: `Disabled. Run gezellig enable ${item.name}.`
+        });
+      }
+
+      return showUsage(report, output, stdout.isTTY, registered, cli, Boolean(requested), settings.route);
+    }
     const inventory = registered.map(function describe(provider) {
       const state = report.providers.find(item => item.name === provider.name);
 

@@ -20,7 +20,7 @@ export function createCodex(options = {}) {
       setup,
       login: () => launch(process.execPath, [codexCli(), 'login'], env),
       inspect: signal => codex({ signal, env, cwd: tmpdir() }),
-      run: request => codex({ ...request, env })
+      run: request => codex({ ...request, env, policy: options.policy })
     },
     options
   );
@@ -28,7 +28,7 @@ export function createCodex(options = {}) {
 
 // The Codex app-server stdio protocol uses one JSON object per line.
 // https://developers.openai.com/codex/app-server/
-async function codex({ env, cwd, signal, model, tools, namespaces, system, prompt, turn }) {
+async function codex({ env, cwd, signal, model, tools, namespaces, system, prompt, turn, policy }) {
   const { child, lines, stop, close } = subscriptionChild(
     process.execPath,
     [codexCli(), 'app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"'],
@@ -176,7 +176,7 @@ async function codex({ env, cwd, signal, model, tools, namespaces, system, promp
           available: blocked ? false : (result?.ordinaryUsageAllowed ?? null)
         };
         if (!turn) return account;
-        checkAllowance('Codex', account, model);
+        checkAllowance('Codex', account, model, policy);
         send('thread/start', {
           cwd,
           model,

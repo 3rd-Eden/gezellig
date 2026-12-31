@@ -1,29 +1,78 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readdir, readFile, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { Storage } from 'cli-storage';
 import { workspace } from '../checks/workspace.mjs';
 import { createServer, HOSTNAME } from 'gezellig';
 
-test('provider help works before setup and while disabled without changing selection', async function providerHelp(t) {
+const chatAccounts = [
+  ['openrouter/vendor/example:free', ['OPENROUTER_API_KEY']],
+  ['kilo/vendor/model:free', []],
+  ['glm/glm-5.3-flash', ['GLM_API_KEY']],
+  ['kimi/k3.2-flash', ['KIMI_API_KEY', 'MOONSHOT_API_KEY']],
+  ['minimax/MiniMax-M4', ['MINIMAX_API_KEY']],
+  ['stepfun/step-5', ['STEPFUN_API_KEY']],
+  ['bailian/qwen4-max', ['BAILIAN_API_KEY', 'DASHSCOPE_API_KEY']],
+  ['groq/openai/gpt-oss-120b', ['GROQ_API_KEY']],
+  ['cloudflare/@cf/google/gemma-4-26b-a4b-it', ['CLOUDFLARE_API_KEY', 'CLOUDFLARE_API_TOKEN']],
+  ['zro/deepseek-v4.1-flash', ['ZRO_API_KEY']],
+  ['routeway/gemma-4-26b-a4b-it-chimerax:free', ['ROUTEWAY_API_KEY']],
+  ['vercel/recursive/flint-v1.1', ['VERCEL_API_KEY', 'AI_GATEWAY_API_KEY']],
+  ['puter/gemini-3.1-flash-lite', ['PUTER_AUTH_TOKEN']]
+];
+
+const ambientKey = 'caller-env-test-key';
+
+async function rejectedByEditors(app, model, status, code, hint) {
+  const name = model.split('/')[0];
+  const messages = [{ role: 'user', content: 'hello' }];
+  const models = [`${name}/vendor/paid-model`, `${name}/vendor/model:free`];
+  const requests = [
+    ['/v1/chat/completions', { model, messages, models, provider: { allow_fallbacks: true } }],
+    ['/v1/messages', { model, messages, max_tokens: 16 }],
+    ['/v1/responses', { model, input: 'hello' }]
+  ];
+  await Promise.all(requests.map(async function check([url, payload]) {
+    const response = await app.inject({ method: 'POST', url, headers: { host: HOSTNAME }, payload });
+    const body = response.json();
+    const label = model + ' ' + url;
+    assert.equal(response.statusCode, status, label);
+    if (url === '/v1/messages') {
+      const types = { 403: 'permission_error', 404: 'not_found_error', 503: 'api_error' };
+      assert.equal(body.type, 'error', label);
+      assert.equal(body.error.type, types[status], label);
+    } else assert.equal(body.error.code, code, label);
+    assert.match(body.error.message, hint, label);
+    assert.ok(!response.payload.includes(ambientKey), label);
+  }));
+}
+
+test('every provider offers help before setup and rejects disabled requests on all three APIs', async function providerContract(t) {
   const { run, home, directory, store } = await workspace(t);
   const xdg = join(home, 'xdg');
   await Promise.all([mkdir(directory, { mode: 0o700 }), mkdir(xdg, { mode: 0o700 })]);
   const options = { env: { XDG_CONFIG_HOME: xdg } };
-  for (const name of ['codex', 'openai', 'grok', 'copilot', 'cursor', 'retail', 'litellm']) {
-    const help = await run(['help', name], options);
-    const flag = await run([name, '--help'], options);
+  const names = (await run(['providers', '--json'], options)).json().map(entry => entry.name);
+  for (const [id] of chatAccounts) assert.ok(names.includes(id.split('/')[0]), id);
+  const app = createServer({ store, defaults: [], env: {} });
+  t.after(() => app.close());
+  for (const name of names) {
+    const [help, flag] = await Promise.all([run(['help', name], options), run([name, '--help'], options)]);
     assert.equal(help.stdout, flag.stdout);
     assert.match(help.stdout, new RegExp(`gezellig enable ${name}`));
+    await rejectedByEditors(app, name + '/offline', 404, 'provider_disabled', new RegExp(`Provider ${name} is disabled`));
   }
   assert.equal((await store.status('enabled')).exists, false);
-  await run(['enable', 'cursor'], options);
+  await run(['enable', ...names], options);
+  assert.deepEqual(await store.get('enabled'), names);
   const enabled = await run(['help', 'cursor'], options);
   assert.doesNotMatch(enabled.stdout, /gezellig enable cursor/);
-  await run(['disable', 'cursor'], options);
+  await run(['disable', ...names], options);
+  assert.deepEqual(await store.get('enabled'), []);
   assert.match((await run(['help', 'cursor'], options)).stdout, /gezellig enable cursor/);
   assert.match((await run(['help', 'unknown'], { code: 1 })).stderr, /Unknown command: unknown/);
   assert.match((await run(['codex', 'login'], { code: 1 })).stderr, /enable codex/);
@@ -55,14 +104,85 @@ test('first use, provider changes and a running gateway share the same selection
   await run(['disable', 'retail', 'cursor']);
   assert.deepEqual((await app.inject(catalog)).json().data, []);
   assert.match((await run(['cursor', 'key', '--stdin'], { code: 1 })).stderr, /enable cursor/);
-  const response = await app.inject({
-    method: 'POST',
-    url: '/v1/responses',
-    headers: { host: HOSTNAME },
-    payload: { model: 'retail/pepper-1', input: 'hello' }
-  });
-  assert.equal(response.statusCode, 404);
-  assert.equal(response.json().error.code, 'provider_disabled');
+});
+
+test('usage checks only the selected allowances and counts Cursor and Grok once', async function usage(t) {
+  const { run, store } = await workspace(t);
+  await run(['enable', 'grok', 'cursor', 'openrouter']);
+  const model = 'openrouter/vendor/example:free';
+  await store.set('route', { strategy: 'reset', models: ['grok/grok-4.7', model] });
+  const [all, shared, single, filtered, text] = await Promise.all([
+    run(['usage', '--json'], { code: 1 }),
+    run(['usage', '--provider', 'cursor,grok', '--json'], { code: 1 }),
+    run(['usage', '--provider', 'cursor', '--json'], { code: 1 }),
+    run(['usage', '--provider', 'openrouter', '--json']),
+    run(['usage', '--provider', 'openrouter'])
+  ]);
+  assert.deepEqual(all.json().providers.map(item => item.name), ['grok', 'openrouter']);
+  assert.deepEqual(single.json(), shared.json());
+  const [grok] = single.json().providers;
+  assert.equal(grok.name, 'grok');
+  assert.equal(grok.enabled, true);
+  assert.deepEqual(grok.aliases, ['cursor']);
+  assert.ok(grok.error);
+  assert.deepEqual(single.json().route, ['grok/grok-4.7']);
+  assert.deepEqual(filtered.json().route, [model]);
+  assert.deepEqual(filtered.json().providers.map(item => item.name), ['openrouter']);
+  assert.equal(filtered.json().providers[0].configured, false);
+  const pair = (await run(['usage', '--provider', 'openrouter', '--provider=copilot', '-j'])).json();
+  assert.deepEqual(pair.providers.map(item => item.name), ['copilot', 'openrouter']);
+  assert.equal(pair.providers[0].enabled, false);
+  assert.equal((await store.get('enabled')).includes('copilot'), false);
+  assert.match(text.stdout, /OpenRouter/);
+  assert.doesNotMatch(text.stdout, /Grok|automatic route/);
+  await run(['usage', '--provider', 'unknown'], { code: 1 });
+  await run(['ask', '--provider', 'grok'], { code: 1 });
+});
+
+test('trusted config selects storage and controls auto without rewriting the saved route', async function config(t) {
+  const secret = 'private-test-input';
+  const { run, home, store } = await workspace(t, { secrets: [secret] });
+  const user = join(home, 'gezellig');
+  const path = join(user, 'gezellig.config.js');
+  const local = join(home, 'gezellig.config.js');
+  const env = { GEZELLIG_STORAGE_DIR: '', GEZELLIG_STORAGE_BACKEND: '' };
+  const directory = join(user, 'profile');
+  const other = new Storage({ namespace: 'gezellig', directory, backend: 'file' });
+  await mkdir(user);
+  await writeFile(local, 'throw Error("Untrusted project code");');
+  await writeFile(path, 'export default { storage: { directory: "./profile", backend: "file" }, auto: ["openrouter/a/b:free","glm/other"] };');
+  await run(['enable', 'openrouter', 'glm'], { env });
+  await run(['openrouter', 'key', '--stdin'], { env, input: secret + '\n' });
+  assert.equal((await other.get('openrouter')).apiKey, secret);
+  assert.equal((await store.status('openrouter')).exists, false);
+  await other.set('route', ['glm/saved']);
+  assert.deepEqual((await run(['route', '--json'], { env })).json(), ['openrouter/a/b:free', 'glm/other']);
+  await run(['route', 'clear'], { env, code: 1 });
+  await run(['disable', 'openrouter'], { env });
+  assert.deepEqual((await run(['route', '--json'], { env })).json(), ['glm/other']);
+  assert.deepEqual((await run(['route', '--json'])).json(), []);
+  await writeFile(local, 'module.exports = { storage: { directory: "gezellig/profile", backend: "file" } };');
+  assert.deepEqual((await run(['--config', local, 'route', '--json'], { env })).json(), ['glm/saved']);
+  const alternate = { ...env, GEZELLIG_CONFIG: local };
+  assert.deepEqual((await run(['route', '--json'], { env: alternate })).json(), ['glm/saved']);
+  assert.deepEqual((await run(['route', '--config', path, '--json'], { env: alternate })).json(), ['glm/other']);
+  await writeFile(local, 'export default { storage: { directory: "gezellig/profile", backend: "file" }, auto: [] };');
+  assert.deepEqual((await run(['route', '--json'], { env: alternate })).json(), []);
+  const launch = await run(['--config', local, 'codex'], { env, code: 1 });
+  assert.match(launch.stderr, /configured route/);
+  await writeFile(local, 'export default { storage: { directory: "./private" } };');
+  const { storage } = (await run(['doctor', '--json'], { env: alternate, code: 1 })).json();
+  assert.equal(storage.backend, 'native');
+  assert.equal(dirname(storage.directory), join(home, 'private'));
+  await assert.rejects(stat(storage.directory), { code: 'ENOENT' });
+  for (const body of ['{auto:["openai/paid"]}', '{auto:["cursor/composer-2.5"]}', '{auto:["kilo"]}', '{auto:["typo"]}', '{auto:"grok"}',
+    '{auto:["codex//foo"]}', '{storage:{backend:"plain"}}', '{apiKey:"' + secret + '"}', 'missing(']) {
+    await writeFile(local, 'export default ' + body);
+    await run(['enable', 'grok'], { env: alternate, code: 1 });
+  }
+  await run(['--config', './missing.js', 'route'], { code: 1 });
+  assert.deepEqual(await other.get('route'), ['glm/saved']);
+  assert.deepEqual(await other.get('enabled'), ['glm']);
 });
 
 test('keys from stdin stay out of command output and survive disable and enable', async function storedKeys(t) {
@@ -196,6 +316,41 @@ test('client settings reference the gateway token without embedding its value', 
   await run(['hosts', '--remove', 'unexpected'], { code: 1 });
 });
 
+test('run --stdin keeps an empty route local and rejects unsafe assignments before launch', async function jobs(t) {
+  const { run, home, store } = await workspace(t, { secrets: ['confidential task'] });
+  const file = join(home, 'notes.txt');
+  const config = join(home, 'gezellig.config.mjs');
+  await Promise.all([
+    writeFile(file, 'local'),
+    writeFile(config, 'export default {auto:[]}'),
+    writeFile(join(home, 'image.bin'), new Uint8Array([0, 255])),
+    store.set('route', ['openrouter/vendor/example:free'])
+  ]);
+  await Promise.all([link(file, join(home, 'alias')), symlink(file, join(home, 'link'))]);
+  const args = ['run', '--stdin', '--json', '--config', config];
+  const input = 'confidential task';
+  const skipped = await run([...args, '--optional'], { code: 1, input });
+  assert.equal(skipped.json().status, 'skipped');
+  assert.match(skipped.json().reason, /route/);
+  assert.equal(skipped.stderr, '');
+  const malformed = [
+    ['codex'], ['--', '--help'], ['--provider', 'unknown'], ['--model', 'text'],
+    ['--model', 'codex/text', '--provider', 'grok'], ['--reserve', '100.1'],
+    ['--reserve', '5', '--reserve', '0'], ['--write', '../other.txt'], ['--write', '.git/config'],
+    ['--write', 'link'], ['--read', 'alias'], ['--read', 'image.bin'], ['--write', '.'],
+    ['--read', 'missing.txt'], ['--write', 'missing/output.txt'], ['--write']
+  ];
+  await Promise.all(malformed.map(async function reject(flags) {
+    const result = await run([...args, ...flags], { code: 2, input });
+    assert.equal(result.json().status, 'failed');
+    assert.ok(result.json().reason);
+    assert.equal(result.stderr, '');
+  }));
+  assert.match((await run(args, { code: 2 })).json().reason, /stdin/);
+  assert.equal(await readFile(file, 'utf8'), 'local');
+  assert.deepEqual(await store.get('route'), ['openrouter/vendor/example:free']);
+});
+
 test('run forwards options to the bundled client and reports a missing client', async function runClient(t) {
   const { run } = await workspace(t);
   const ready = await run(['run', 'codex'], { code: 1 });
@@ -306,6 +461,15 @@ test('npx users can copy the next command without a global install', async funct
   assert.match(setup.stdout, /npx gezellig codex login/);
   assert.match(launch.stderr, /npx gezellig enable codex and then npx gezellig codex login/);
   assert.match(direct.stdout, /\$ gezellig codex resume --last/);
+  await run(['enable', 'openrouter'], { env });
+  const checks = await Promise.all([
+    run(['doctor', '--live', 'openrouter'], { env, code: 1 }),
+    run(['usage'], { env }),
+    run(['ask', 'openrouter/vendor/example:free', 'Hello'], { env, code: 1 }),
+    run(['codex', '--model', 'openrouter/vendor/example:free'], { env, code: 1 }),
+    run(['run', 'codex', 'openrouter/vendor/example:free'], { env, code: 1 })
+  ]);
+  for (const result of checks) assert.match(result.stdout + result.stderr, /Run npx gezellig openrouter key/);
 });
 
 test('the Codex client respects provider selection and a cleared route', async function savedSettings(t) {
@@ -321,24 +485,95 @@ test('the Codex client respects provider selection and a cleared route', async f
   assert.deepEqual(await store.get('enabled'), ['retail']);
 });
 
-test('live diagnostics require subscriptions and cannot fall back to a key or relay', async function liveDiagnostics(t) {
+test('live diagnostics skip unavailable accounts and exclude paid keys and relays', async function liveDiagnostics(t) {
   const { run } = await workspace(t);
   const empty = await run(['doctor', '--live', '--json'], { code: 1 });
   assert.deepEqual(empty.json(), { ok: false, results: [] });
-  await run(['enable', 'cursor', 'retail', 'grok']);
+  await run(['enable', 'cursor', 'retail', 'grok', 'openrouter', 'bailian', 'groq']);
   await run(['cursor', 'key', '--stdin'], { input: 'private-test-key' });
-  for (const name of ['cursor', 'retail', 'copilot', 'unknown']) {
+  for (const name of ['cursor', 'retail', 'copilot', 'bailian', 'unknown']) {
     const invalid = await run(['doctor', '--live', 'grok', name], { code: 1 });
     assert.match(invalid.stderr, /No prompts were sent/);
   }
   const unavailable = await run(['doctor', '--live', '--json'], { code: 1 });
+  const results = unavailable.json().results;
   assert.deepEqual(
-    unavailable.json().results.map(item => [item.name, item.status]),
-    [['grok', 'skip']]
+    results.map(item => [item.name, item.status]),
+    [['grok', 'skip'], ['openrouter', 'skip']]
   );
+  assert.match(results[1].detail, /gezellig openrouter key/);
+  const named = await run(['doctor', '--live', 'openrouter', '--json'], { code: 1 });
+  assert.deepEqual(named.json().results, [results[1]]);
+  const groq = await run(['doctor', '--live', 'groq', '--json'], { code: 1 });
+  assert.equal(groq.json().results[0].status, 'skip');
+  assert.match(groq.json().results[0].detail, /gezellig groq key/);
   assert.doesNotMatch(unavailable.stdout + unavailable.stderr, /private-test-key/);
   await run(['doctor', 'grok'], { code: 1 });
   await run(['models', '--live'], { code: 1 });
+});
+
+test('account credentials stay bound to the selected account and client', async function accountKeys(t) {
+  const account = 'abc012ef'.repeat(4);
+  const input = 'sk-sp-disposable-key';
+  const { run, store } = await workspace(t, { secrets: [input] });
+  await run(['enable', 'cloudflare', 'bailian']);
+  await Promise.all([
+    run(['cloudflare', 'key', account, '--stdin'], { input }),
+    run(['bailian', 'key', '--stdin'], { input })
+  ]);
+  await Promise.all([
+    run(['cloudflare', 'key', '--stdin'], { input: 'other', code: 1 }),
+    run(['cloudflare', 'key', '../other', '--stdin'], { input: 'other', code: 1 }),
+    run(['cloudflare', 'key', account, '--stdin', 'extra'], { input: 'other', code: 1 }),
+    run(['bailian', 'key', 'sk-sp-positional'], { code: 1 }),
+    run(['bailian', 'key', '--stdin'], { input: 'sk-pay-as-you-go', code: 1 })
+  ]);
+  assert.deepEqual(await store.get('cloudflare'), { accountId: account, apiKey: input });
+  assert.deepEqual(await store.get('bailian'), { apiKey: input });
+  await run(['disable', 'cloudflare']);
+  const model = 'bailian/qwen4-max';
+  const catalog = (await run(['models', '--json'])).json().models;
+  assert.match(catalog.find(item => item.id === model).description, /interactive/i);
+  const blocked = [
+    ['ask', model, 'hi'], ['connect', 'codex', model], ['run', 'codex', model],
+    ['run', 'codex', model, '--', 'exec', 'hi'], ['doctor', '--live', 'bailian']
+  ];
+  await Promise.all(blocked.map(async function verify(args) {
+    assert.match((await run(args, { code: 1 })).stderr, /interactive session/);
+  }));
+  await run(['route', model], { code: 1 });
+  assert.equal((await store.status('route')).exists, false);
+});
+
+test('chat accounts refuse unlisted models and never fall back to caller keys', async function chatPolicy(t) {
+  const secret = 'disposable-openrouter-test-key';
+  const names = chatAccounts.map(([id]) => id.split('/')[0]);
+  const { run, store } = await workspace(t, { secrets: [secret, ambientKey] });
+  const caller = Object.fromEntries([...chatAccounts.flatMap(([, keys]) => keys), 'OPENAI_API_KEY'].map(key => [key, ambientKey]));
+  await run(['enable', ...names], { env: caller });
+  for (const name of names) if (name !== 'kilo') assert.equal((await store.status(name)).exists, false, name);
+  const app = createServer({ store, env: caller });
+  t.after(() => app.close());
+  for (const [id, keys] of chatAccounts) {
+    const name = id.split('/')[0];
+    if (name === 'bailian') {
+      await rejectedByEditors(app, id, 403, 'interactive_only', /interactive session/);
+      continue;
+    }
+    const unsupported = ['vendor/paid-model', 'vendor/model:free:online'];
+    if (['openrouter', 'kilo'].includes(name)) unsupported.push('~vendor/model-latest:free', 'vendor/model-latest:free');
+    if (name === 'routeway') unsupported.push(id.split('/')[1].replace(':free', ''), 'model-latest:free');
+    for (const model of unsupported) {
+      await rejectedByEditors(app, name + '/' + model, 404, 'model_not_found', /Choose a listed/);
+    }
+    if (keys.length)
+      await rejectedByEditors(app, id, 503, 'provider_not_configured', new RegExp(`gezellig ${name} key`));
+  }
+  assert.match((await run(['route', 'kilo/vendor/model:free'], { code: 1 })).stderr, /Cannot use kilo\/vendor\/model:free/);
+  await run(['openrouter', 'key', '--stdin'], { input: secret + '\n', env: caller });
+  assert.equal((await store.get('openrouter')).apiKey, secret);
+  await run(['forget', 'openrouter']);
+  assert.equal((await store.status('openrouter')).exists, false);
 });
 
 test('installing a Codex profile is idempotent and preserves the main config and manual edits', async function installProfile(t) {

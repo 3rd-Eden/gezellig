@@ -34,8 +34,9 @@ export function createCopilot(options = {}) {
           item.provider?.kind !== 'copilot' ||
           (item.policy && item.policy.state !== 'enabled') ||
           /fast|^(auto|default|router|fusion)(?:$|[-_.])/i.test(item.id) ||
-          !(item.billing?.tokenPrices?.batchSize > 0 ||
-            (Number.isFinite(item.billing?.multiplier) && item.billing.multiplier >= 0))
+          !(quota?.tokenBasedBilling === true
+            ? item.billing?.tokenPrices?.batchSize > 0
+            : Number.isFinite(item.billing?.multiplier) && item.billing.multiplier >= 0)
         ) return [];
 
         // The SDK exposes a picker category and context limit even when it omits the summary.
@@ -67,12 +68,12 @@ export function createCopilot(options = {}) {
         configured: true,
         models,
         detail: 'Copilot premium interactions',
-        windows: known ? [{ remaining, resetsAt: quota.resetDate }] : [],
+        windows: known ? [{ period: 'monthly', remaining, resetsAt: quota.resetDate }] : [],
         overage: quota?.overageAllowedWithExhaustedQuota,
-        available: known ? remaining > 0 : null
+        available: known ? quota.hasQuota !== false && remaining > 0 : null
       };
       if (!turn) return account;
-      checkAllowance('Copilot', account, model);
+      checkAllowance('Copilot', account, model, options.policy);
       const session = await client.createSession({
         model,
         workingDirectory: cwd,

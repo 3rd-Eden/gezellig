@@ -9,6 +9,7 @@ import pkg from 'gezellig/package.json' with { type: 'json' };
 const allowed = [
   '@clack/prompts',
   '@cursor/sdk',
+  '@heyputer/puter.js',
   '@microsoft/copilot-sdk',
   '@modelcontextprotocol/server',
   '@openai/codex',
@@ -38,6 +39,7 @@ test('dependencies are only the named packages', async function dependencies() {
   assert.equal(pkg.dependencies['openai'], '7.82.1');
   assert.equal(pkg.dependencies['ai-sdk-cost-calculator'], '7.3.2');
   assert.equal(pkg.dependencies['@modelcontextprotocol/server'], '2.6.0');
+  assert.equal(pkg.dependencies['@heyputer/puter.js'], '2.6.3');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.bin.gezellig, 'src/bin.js');
   assert.equal(pkg.engines.node, '>=22.13');

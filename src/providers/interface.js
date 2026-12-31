@@ -87,16 +87,32 @@ export async function supportsClientTools(provider) {
   return provider.supportsTools !== false;
 }
 
+/** Keep key-based accounts out of legacy key discovery and sign-in shortcuts. */
+export function usesAllowance({ billing }) {
+  return billing === 'subscription' || billing === 'free' || billing === 'account' || billing === 'interactive';
+}
+
+/** Desktop launch and account discovery use only the provider's own sign-in. */
+export function usesSignIn({ billing, acceptsKey }) {
+  return billing === 'subscription' && !acceptsKey;
+}
+
+/** Explicit selections may have no quota API. Automatic routes always require a verified balance. */
+export function readyForPrompt(account, billing = account.billing) {
+  return account.configured && (account.available === true ||
+    (['free', 'account'].includes(billing) && account.available === null));
+}
+
 /** Report remaining allowances without including account identifiers. */
 export async function usage(providers) {
   const checks = await Promise.allSettled(providers.map(async function inspect(provider) {
     if (!provider.status) return { configured: Boolean(await provider.configured()) };
-    const { configured, available, windows, modelWindows, detail, overage, models, cappedModels, cappedUntil, credit, afterCodex } =
+    const { configured, available, plan, windows, modelWindows, detail, overage, models, cappedModels, cappedUntil, credit, afterCodex } =
       await provider.status();
 
     return {
       tools: await supportsClientTools(provider),
-      configured, available, windows, modelWindows, detail, overage,
+      configured, available, plan, windows, modelWindows, detail, overage,
       descriptions: Object.fromEntries(models.flatMap(item =>
         typeof item.description === 'string' ? [[item.id, item.description]] : [])),
       models: models.map(item => item.id),
@@ -106,9 +122,11 @@ export async function usage(providers) {
   }));
 
   return checks.map(function report(check, index) {
-    const { name, billing, supportsTools } = providers[index];
+    const { name, billing, supportsTools, allowanceAliases } = providers[index];
     const entry = {
       name,
+      enabled: true,
+      ...(allowanceAliases && { aliases: allowanceAliases }),
       billing: billing ?? 'external',
       tools: supportsTools !== false && typeof supportsTools !== 'function'
     };
