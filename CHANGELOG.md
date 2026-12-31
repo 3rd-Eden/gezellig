@@ -1,5 +1,20 @@
 # gezellig
 
+## 2.2.0
+
+### Minor Changes
+
+- d8b0d52: See the percentage left in each budget period in `gezellig models`, `GET /v1/models` and the Codex and Claude model pickers. Reopen the client through Gezellig to refresh its picker. OpenAI Platform percentages are local estimates.
+- 24856fa: Connect GLM, MiniMax and StepFun coding plans to automatic routes after an allowance check. Select Kimi Code explicitly. Use Bailian only in an interactive coding session.
+  
+  Choose named free models from Kilo, OpenRouter and Routeway. Kilo needs no key. Only OpenRouter can join an automatic route with a verified free allowance. Free endpoints may retain prompts.
+  
+  Select GroqCloud, Cloudflare Workers AI, Zro, Vercel AI Gateway and Puter by model ID. Account charges can apply. Use `gezellig doctor --live` to check enabled subscriptions and free providers. Name other accounts explicitly to check them.
+- 24856fa: Run a single assignment with `npx gezellig run --stdin --json`. Use the configured subscription order and the full included allowance by default. Check the receipt for possible overage. Set `--reserve` only when you want to keep a percentage available. Share files with `--read` and `--write`.
+- 24856fa: Set the order for `gezellig/auto` and choose a local credential store in a trusted `gezellig.config.js` file. Use provider names to follow their default models or specify full model IDs.
+  
+  Use `gezellig usage --provider grok --json` to check selected accounts without sending a prompt. Cursor and Grok Build share one allowance. Either name returns that balance once.
+
 ## 2.1.0
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 {
   "name": "gezellig",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Local AI gateway for routing editor and agent requests across signed-in subscriptions, with visible model selection and optional API billing.",
   "keywords": [
     "gezellig",
